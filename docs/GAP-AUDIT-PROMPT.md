@@ -60,7 +60,7 @@ extensión es el punto de control; el host nativo es la computation tier.
 ## 3. Estado real del repositorio
 
 ```
-Ruta:        D:\40_workspace\10_dev\operant
+Ruta:        ~/Proyectos/operant (Dell y ThinkBook; copia histórica congelada en el T7 Shield: 40_workspace/operant)
 Remote:      https://github.com/planobinario/operant.git
 Rama:        main @ 6650571  ("docs: update README…")
 Commits:     3 en main  (squash de una historia de 29) · 0 tags
