@@ -346,7 +346,7 @@
     return out.length ? out : null;
   }
 
-  async function parseManifest(url, contentType, firstBytes) {
+  async function parseManifest(url, contentType, firstBytes, opts = null) {
     try {
       let hint = "";
       if (contentType) hint = contentType.toLowerCase();
@@ -359,12 +359,20 @@
       const isDash = /dash\+xml/i.test(hint) || /\.mpd(?:[?#].*)?$/i.test(url);
       if (!isHls && !isDash) return null;
 
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 15000);
-      const res = await fetch(url, { signal: ctrl.signal, cache: "no-store" });
-      clearTimeout(timer);
-      if (!res.ok) return null;
-      const full = new TextDecoder().decode(await readCapped(res, 2 * 1024 * 1024));
+      // Texto ya descargado por el llamador (dash-fast): evita el segundo
+      // fetch con el fetch global, que además no pasaría por su beforeFetch
+      // (reglas DNR por host) y podría morir 403 donde el primero no.
+      let full;
+      if (opts && typeof opts.text === "string" && opts.text) {
+        full = opts.text;
+      } else {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        const res = await fetch(url, { signal: ctrl.signal, cache: "no-store" });
+        clearTimeout(timer);
+        if (!res.ok) return null;
+        full = new TextDecoder().decode(await readCapped(res, 2 * 1024 * 1024));
+      }
 
       // Base para resolver URLs relativas del manifest.
       //
