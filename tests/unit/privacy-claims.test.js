@@ -307,7 +307,7 @@ describe("PRIVACY.md 2 - los datos guardados son los documentados", () => {
     for (const m of JS.matchAll(/storage\.session\.set\(\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g)) {
       literales.add(m[1]);
     }
-    const DOCUMENTADAS_SESSION = new Set([]);
+    const DOCUMENTADAS_SESSION = new Set(["operantPendingScreenRec"]);
     const extra = [...literales].filter((k) => !DOCUMENTADAS_SESSION.has(k));
     assert.deepEqual(extra, [], `claves literales de storage.session no documentadas en PRIVACY.md 2: ${extra.join(", ")}`);
     // Clave calculada: solo se acepta la forma documentada, `tab_<tabId>`

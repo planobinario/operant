@@ -73,6 +73,13 @@ fechas son las de git; el detalle fino vive en el historial de commits.
   concurrencia, no por tamaño); y grabación de pantalla de la pestaña
   (`tabCapture`+`activeTab` opcionales) como fallback cuando no hay stream,
   con entrega como trabajo más de la cola.
+- **Segunda tanda de paridad:** manifiesto localizado es/en (nombre,
+  descripción, tooltip y títulos del menú contextual vía `chrome.i18n`,
+  con test de paridad de locales); ruta single-shot en streaming a OPFS
+  con progreso real; sink de streaming también en HLS live (flush por seq
+  contigua, huecos resueltos al cerrar); y patrones de nombre con tokens
+  `{name} {ext} {n} {domain} {title} {date} {w} {h}` aplicados solo al
+  descargar, con el mismo saneador anti-traversal.
 - **Host nativo (Rust y Python):** timeouts con kill en subprocesos, ping
   asíncrono con caché, política de URLs (solo http/https, privadas
   bloqueadas salvo `OPERANT_ALLOW_PRIVATE=1`, metadata siempre), `--` y

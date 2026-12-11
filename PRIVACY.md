@@ -35,6 +35,7 @@ Todo en el almacenamiento local del navegador, en tu perfil. Nada sale.
 | Dato | Dónde | Por qué | Cuánto |
 |---|---|---|---|
 | Medios detectados en las páginas que visitas | `chrome.storage.session` | Alimentar el panel | Se borra al cerrar el navegador |
+| Bandera efímera `operantPendingScreenRec` | `chrome.storage.session` | Que el panel recoja al abrirse la orden de grabar pantalla lanzada desde el menú contextual | Se borra al consumirse o al cerrar el navegador |
 | Ajustes de la interfaz (tema, vista, concurrencia) | `chrome.storage.local` | Recordar preferencias | Un valor por ajuste |
 | Historial de descargas | `chrome.storage.local` | Poder repetirlas | El que tú veas |
 | Registro de descargas en curso (`dlJobsRegistry`) | `chrome.storage.local` | Reanudar trabajos tras cerrar el panel (metadatos: nombre, URL, estado y tamaño) | Los trabajos recientes |
