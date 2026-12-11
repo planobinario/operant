@@ -168,6 +168,10 @@
             <label class="pop-field-label" for="fMinH">Alto mín.</label>
             <input id="fMinH" class="ctl" type="number" min="0" max="10000" step="10" value="0" placeholder="0 px" title="Ocultar imágenes más bajas que esto (las de dimensiones desconocidas se quedan)" />
           </div>
+          <div class="pop-field">
+            <label class="pop-field-label" for="fNamePattern">Patrón de nombre</label>
+            <input id="fNamePattern" class="ctl" type="text" placeholder="{name} - {n}" autocomplete="off" spellcheck="false" title="Patrón para los ficheros descargados. Tokens: {name} {ext} {n} (posición 01, 02…) {domain} {title} {date} (AAAAMMDD) {w} {h}. Vacío = nombre automático." />
+          </div>
         </div>
       </div>
       <div class="pop-section row">

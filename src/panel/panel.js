@@ -132,6 +132,7 @@ const fExt = document.getElementById("fExt");
 const fDomain = document.getElementById("fDomain");
 const fMinW = document.getElementById("fMinW");
 const fMinH = document.getElementById("fMinH");
+const fNamePattern = document.getElementById("fNamePattern");
 const domainList = document.getElementById("domainList");
 const layoutSel = document.getElementById("layoutSel");
 const counterText = document.getElementById("counterText");
@@ -206,6 +207,7 @@ const viewPrefs = {
   fDomain: "",
   fMinW: "0",
   fMinH: "0",
+  namePattern: "",
   // Interacción de descarga en las cards: "click" (hover revela, click ejecuta,
   // por defecto — patrón estándar) | "hold" (hover sostenido ~700ms dispara).
   hoverDl: "click",
@@ -324,6 +326,42 @@ function computeItemName(item) {
   } catch {
     return sanitizeFileName(item.url, { fallback: "descarga", maxBytes: 120 });
   }
+}
+
+function visibleIndexOf(item) {
+  const i = lastFiltered.findIndex((it) => it.url === item.url);
+  return i >= 0 ? i : 0;
+}
+
+// Nombre de fichero SEGÚN EL PATRÓN del usuario (o el automático si vacío).
+// Solo se aplica al descargar/empaquetar: la UI sigue mostrando itemName.
+// Tokens: {name} (stem) {ext} {n} (posición 01..) {domain} {title} (alt/título
+// de la página) {date} (AAAAMMDD) {w} {h}. Lo que no se resuelve se limpia y
+// el resultado pasa por el mismo saneador que cualquier nombre de página.
+function downloadName(item, index = 0) {
+  const base = itemName(item);
+  const pattern = (viewPrefs.namePattern || "").trim();
+  if (!pattern) return base;
+  const ext = (base.match(/\.([a-z0-9]+)$/i) || [])[1] || item.ext || "";
+  const stem = ext && base.toLowerCase().endsWith("." + ext.toLowerCase())
+    ? base.slice(0, base.length - ext.length - 1)
+    : base;
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const tokens = {
+    name: stem,
+    ext,
+    n: String(index + 1).padStart(2, "0"),
+    domain: item.domain || "descarga",
+    title: sanitizeFileName(item.name || item.title || stem, { fallback: stem }),
+    date: `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`,
+    w: item.w ? String(item.w) : "",
+    h: item.h ? String(item.h) : "",
+  };
+  let out = pattern.replace(/\{(\w+)\}/g, (m, k) => (k in tokens ? tokens[k] : ""));
+  out = out.replace(/\s+/g, " ").trim().replace(/^[-_\s.]+/, "").replace(/[-_\s.]+$/, "");
+  const cleaned = sanitizeFileName(out, { fallback: base });
+  return ensureExtension(cleaned, ext);
 }
 
 function metaString(item) {
@@ -2767,6 +2805,7 @@ async function saveViewPrefs() {
   viewPrefs.fDomain = fDomain.value;
   viewPrefs.fMinW = fMinW.value;
   viewPrefs.fMinH = fMinH.value;
+  viewPrefs.namePattern = fNamePattern.value;
   try {
     await chrome.storage.local.set({ viewPrefs });
   } catch {
@@ -2796,6 +2835,7 @@ async function loadViewPrefs() {
   fDomain.value = viewPrefs.fDomain || "";
   fMinW.value = viewPrefs.fMinW || "0";
   fMinH.value = viewPrefs.fMinH || "0";
+  fNamePattern.value = viewPrefs.namePattern || "";
   if (TABS.includes(viewPrefs.tab)) state.tab = viewPrefs.tab;
   document.querySelectorAll(".tab").forEach((b) => {
     const on = b.dataset.tab === state.tab;
@@ -2881,7 +2921,7 @@ if (overlayMinSizeInput) {
 }
 
 // --- Historial de descargas + export ---
-async function recordHistory(item) {
+async function recordHistory(item, displayName) {
   try {
     const data = await chrome.storage.local.get(["history"]);
     const hist = data.history || [];
@@ -2889,7 +2929,7 @@ async function recordHistory(item) {
     hist.unshift({
       ts: Date.now(),
       url: item.url,
-      name: itemName(item),
+      name: displayName || itemName(item),
       sizeKB: item.sizeKB,
       page: tab ? tab.url : "",
       title: tab ? tab.title : "",
@@ -3050,6 +3090,7 @@ function ensureCookiesPermission() {
 }
 
 async function downloadOne(item, indicator = null) {
+  const dlName = downloadName(item, visibleIndexOf(item));
   // Primera sentencia a propósito: `permissions.request` exige un gesto de
   // usuario vivo, y cualquier `await` anterior lo consumiría.
   ensureCookiesPermission();
@@ -3057,28 +3098,28 @@ async function downloadOne(item, indicator = null) {
   // 1. IMÁGENES Y ARCHIVOS DIRECTOS:
   // Nunca deben invocar yt-dlp, ffmpeg, DASH, HLS ni selectores de calidad de vídeo.
   if (item.type === "image" || item.type === "file") {
-    statusText.textContent = `Descargando ${itemName(item)}…`;
+    statusText.textContent = `Descargando ${dlName}…`;
     try {
       if (/^blob:|^data:/.test(item.url)) {
         const blob = await fetch(item.url).then((r) => r.blob());
         const objUrl = URL.createObjectURL(blob);
-        await chrome.downloads.download({ url: objUrl, filename: itemName(item), conflictAction: "uniquify" });
+        await chrome.downloads.download({ url: objUrl, filename: dlName, conflictAction: "uniquify" });
         setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
-        statusText.textContent = `Descarga completada: ${itemName(item)}`;
-        recordHistory(item);
+        statusText.textContent = `Descarga completada: ${dlName}`;
+        recordHistory(item, dlName);
         if (indicator) indicator.success();
         return;
       }
 
-      await chrome.downloads.download({ url: item.url, filename: itemName(item), conflictAction: "uniquify" }).then(async (id) => {
+      await chrome.downloads.download({ url: item.url, filename: dlName, conflictAction: "uniquify" }).then(async (id) => {
         // HONESTIDAD: el id solo significa "descarga iniciada". Se espera el
         // estado final real antes de afirmar nada; si se interrumpe (403,
         // anti-hotlink, red), se lanza y se activa la cadena de fallback.
         const r = await monitorDownload(id);
         if (!r.ok) throw new Error(r.error);
-        statusText.textContent = `Descarga completada: ${itemName(item)} (${formatBytes(r.bytes)})`;
+        statusText.textContent = `Descarga completada: ${dlName} (${formatBytes(r.bytes)})`;
       });
-      recordHistory(item);
+      recordHistory(item, dlName);
       if (indicator) indicator.success();
       return;
     } catch {
@@ -3090,14 +3131,14 @@ async function downloadOne(item, indicator = null) {
       } catch {
         if (item.thumb && item.thumb !== item.url) {
           try {
-            await chrome.downloads.download({ url: item.thumb, filename: `thumb_${itemName(item)}`, conflictAction: "uniquify" });
-            statusText.textContent = `Descargada miniatura de respaldo para ${itemName(item)}`;
-            recordHistory(item);
+            await chrome.downloads.download({ url: item.thumb, filename: `thumb_${dlName}`, conflictAction: "uniquify" });
+            statusText.textContent = `Descargada miniatura de respaldo para ${dlName}`;
+            recordHistory(item, dlName);
             if (indicator) indicator.success();
             return;
           } catch {}
         }
-        statusText.textContent = `No se pudo descargar: ${itemName(item)}`;
+        statusText.textContent = `No se pudo descargar: ${dlName}`;
         if (indicator) indicator.error();
         return;
       }
@@ -3110,13 +3151,13 @@ async function downloadOne(item, indicator = null) {
   // ni yt-dlp pueden leerlo. La cadena verificada del SW resuelve la URL de
   // red real capturada por webRequest (mismo camino que el overlay).
   if (item.type === "video" && item.url.startsWith("blob:")) {
-    statusText.textContent = `Resolviendo el stream de ${itemName(item)}…`;
+    statusText.textContent = `Resolviendo el stream de ${dlName}…`;
     const r = await chrome.runtime
-      .sendMessage({ type: "overlay-download", url: "", filename: itemName(item), kind: "video", blobOnly: true })
+      .sendMessage({ type: "overlay-download", url: "", filename: dlName, kind: "video", blobOnly: true })
       .catch((e) => ({ ok: false, error: String(e?.message || e) }));
     if (r?.ok) {
-      statusText.textContent = r.note || `Descargado: ${itemName(item)}`;
-      recordHistory(item);
+      statusText.textContent = r.note || `Descargado: ${dlName}`;
+      recordHistory(item, dlName);
     } else {
       statusText.textContent = `No se pudo descargar: ${r?.error || "stream no capturado. Reproduce el vídeo en la página e inténtalo de nuevo."}`;
     }
@@ -3173,7 +3214,7 @@ async function downloadOne(item, indicator = null) {
         type: "ffmpeg-op",
         url: found.variant.url,
         op: "hls-dash",
-        options: { audioUrl: found.variant.audioUrl, filename: itemName(item) },
+        options: { audioUrl: found.variant.audioUrl, filename: dlName },
       });
       if (!res?.ok) statusText.textContent = res?.error || "Error al procesar el manifiesto.";
       return;
@@ -3194,13 +3235,13 @@ async function downloadOne(item, indicator = null) {
   }
   if (c.strategy === "manifest") {
     // Manifiesto no parseable (mpd raro u otro): remux con ffmpeg del host.
-    const res = await chrome.runtime.sendMessage({ type: "ffmpeg-op", url: item.url, op: "hls-dash", options: { filename: itemName(item) } });
+    const res = await chrome.runtime.sendMessage({ type: "ffmpeg-op", url: item.url, op: "hls-dash", options: { filename: dlName } });
     if (!res?.ok) statusText.textContent = res?.error || "Error al procesar el manifiesto.";
     return;
   }
   if (c.strategy === "ytdl") {
     if (toolInfo("yt-dlp").status === "installed") {
-      statusText.textContent = `Usando yt-dlp (${itemName(item)})…`;
+      statusText.textContent = `Usando yt-dlp (${dlName})…`;
       downloadWithYtdl(item);
     } else {
       statusText.textContent = "URL no descargable directamente. Instala yt-dlp para procesarla.";
@@ -3215,7 +3256,7 @@ async function downloadOne(item, indicator = null) {
     statusText.textContent = "Este elemento es metadata de stream (init segment), no un vídeo. Descarga el manifiesto/stream completo.";
     return;
   }
-  statusText.textContent = `Descargando ${itemName(item)}… (cola de chunks)`;
+  statusText.textContent = `Descargando ${dlName}… (cola de chunks)`;
   const pageUrl = state.pageUrl || "";
   // Anti-hotlink: si hay una página real de origen, crear la regla DNR efímera
   // que inyecta su Referer a las peticiones de la extensión (verificado: la
@@ -3229,9 +3270,9 @@ async function downloadOne(item, indicator = null) {
       if (r?.ok) ruleId = r.ruleId;
     } catch { ruleId = null; }
   }
-  const ok = await dlStart({ url: item.url, filename: itemName(item), dnrUrl: ruleId ? item.url : null, indicator });
+  const ok = await dlStart({ url: item.url, filename: dlName, dnrUrl: ruleId ? item.url : null, indicator });
   if (ok) {
-    statusText.textContent = `En cola: ${itemName(item)}`;
+    statusText.textContent = `En cola: ${dlName}`;
     // El historial se registra al COMPLETAR el job (dlFinish), no al encolar:
     // antes una descarga fallida quedaba en el historial como si hubiera ido.
   } else {
@@ -3239,10 +3280,10 @@ async function downloadOne(item, indicator = null) {
       if (/^blob:|^data:/.test(item.url)) {
         const blob = await fetch(item.url).then((r) => r.blob());
         const objUrl = URL.createObjectURL(blob);
-        await chrome.downloads.download({ url: objUrl, filename: itemName(item), conflictAction: "uniquify" });
+        await chrome.downloads.download({ url: objUrl, filename: dlName, conflictAction: "uniquify" });
         setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
       } else {
-        await chrome.downloads.download({ url: item.url, filename: itemName(item), conflictAction: "uniquify" });
+        await chrome.downloads.download({ url: item.url, filename: dlName, conflictAction: "uniquify" });
       }
       statusText.textContent = "Descarga iniciada.";
     } catch {
@@ -3269,7 +3310,7 @@ async function downloadInPageFallback(item) {
         url: item.url,
         tabId: state.tabId,
         pageUrl: state.pageUrl || "",
-        filename: itemName(item),
+        filename: downloadName(item, visibleIndexOf(item)),
       }),
       120000
     );
@@ -3289,7 +3330,7 @@ async function downloadInPageFallback(item) {
         type: "capture-in-page",
         url: item.url,
         tabId: state.tabId,
-        filename: itemName(item),
+        filename: downloadName(item, visibleIndexOf(item)),
       }),
       120000
     );
@@ -3317,7 +3358,7 @@ function runHlsFast(item, playlistUrl) {
     const job = {
       id: dlNextId++,
       url: playlistUrl,
-      name: itemName(item).replace(/\.(m3u8|mpd)$/i, ""),
+      name: downloadName(item, visibleIndexOf(item)).replace(/\.(m3u8|mpd)$/i, ""),
       status: "queued",
       received: 0,
       total: 0,
@@ -4263,7 +4304,7 @@ async function buildZipFromUrls(urls) {
       // y "../" o una ruta absoluta en el nombre es el patrón clásico de
       // zip-slip. `zipEntryName` garantiza que cada entrada es un nombre plano
       // dentro de la raíz del archivo, y deduplica preservando la extensión.
-      const unique = zipEntryName(itemName(item), used);
+      const unique = zipEntryName(downloadName(item, urls.indexOf(item.url)), used);
       zip.file(unique, blob);
       okCount++;
     } catch {
@@ -4399,7 +4440,7 @@ qualityRun.addEventListener("click", async () => {
         options: {
           videoUrl: q.url,
           audioUrl: bestAudio.url,
-          filename: itemName(item),
+          filename: downloadName(item, visibleIndexOf(item)),
           videoSegments: buildSegList(q),
           audioSegments: buildSegList(bestAudio),
         },
@@ -4416,7 +4457,7 @@ qualityRun.addEventListener("click", async () => {
         type: "ffmpeg-op",
         url: q.url,
         op: "hls-dash",
-        options: { audioUrl: q.audioUrl, filename: itemName(item) },
+        options: { audioUrl: q.audioUrl, filename: downloadName(item, visibleIndexOf(item)) },
       });
       if (!res?.ok) statusText.textContent = res?.error || "Error al procesar el manifiesto.";
       return;
@@ -4433,7 +4474,7 @@ qualityRun.addEventListener("click", async () => {
       type: "ffmpeg-op",
       url: q.url,
       op: "hls-dash",
-      options: { sourceUrl, filename: itemName(item) },
+      options: { sourceUrl, filename: downloadName(item, visibleIndexOf(item)) },
     });
     if (!res?.ok) statusText.textContent = res?.error || "Error al procesar el manifiesto.";
     return;
@@ -4443,11 +4484,11 @@ qualityRun.addEventListener("click", async () => {
   const selected = qualityList.querySelector('input[name="fmt"]:checked');
   const fmtId = selected ? selected.value : "";
   qualityDialog.close();
-  statusText.textContent = `yt-dlp: descargando ${itemName(qualityItem)}${fmtId ? ` (formato ${fmtId})` : " (máx. calidad)"}…`;
+  statusText.textContent = `yt-dlp: descargando ${downloadName(qualityItem, visibleIndexOf(qualityItem))}${fmtId ? ` (formato ${fmtId})` : " (máx. calidad)"}…`;
   const res = await chrome.runtime.sendMessage({
     type: "ytdl-download",
     url: qualityItem.url,
-    filename: itemName(qualityItem),
+    filename: downloadName(qualityItem, visibleIndexOf(qualityItem)),
     format: fmtId,
   });
   if (!res?.ok) statusText.textContent = res?.error || "Error al lanzar yt-dlp.";
@@ -5315,7 +5356,7 @@ btnYtdl.addEventListener("click", () => {
 });
 btnYtdl.hidden = true;
 
-for (const el of [search, fMinSize, fExt, fDomain, fMinW, fMinH]) {
+for (const el of [search, fMinSize, fExt, fDomain, fMinW, fMinH, fNamePattern]) {
   el.addEventListener("input", () => {
     clearTimeout(render._t);
     render._t = setTimeout(() => {
@@ -5906,6 +5947,7 @@ if (OPERANT_DEBUG_HOOKS) window.__operant = {
     render();
   },
   // Verifica el contenido del zip (misma lógica que el botón real).
+  nameOf: (item, idx) => downloadName(item, idx || 0),
   zipCount: async (urls) => {
     const r = await buildZipFromUrls(urls);
     return { ok: r.okCount, fail: r.failCount, skip: r.skipped };
