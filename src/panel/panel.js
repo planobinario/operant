@@ -16,6 +16,9 @@ import { OperantMedia } from "../shared/media-core.js";
 // Ruta rápida HLS 100% en navegador (sin host nativo): parseo + fetch paralelo
 // + AES-128 (WebCrypto) + concat binaria fMP4/TS. Mismo motor que el SW.
 import { HLSFast } from "../shared/hls-fast.js";
+// DASH en navegador (sin companion) cuando el manifiesto es de una sola
+// pista: el mismo streaming a OPFS que HLS, vía OperantDash.
+import { OperantDash } from "../shared/dash-fast.js";
 // ÚNICA FUENTE DE VERDAD de nombres de archivo (compartida con el SW).
 import { sanitizeFileName, ensureExtension, zipEntryName } from "../shared/filename.js";
 
@@ -133,6 +136,11 @@ const fDomain = document.getElementById("fDomain");
 const fMinW = document.getElementById("fMinW");
 const fMinH = document.getElementById("fMinH");
 const fNamePattern = document.getElementById("fNamePattern");
+const fLang = document.getElementById("fLang");
+const btnPickDir = document.getElementById("btnPickDir");
+const btnClearFsDir = document.getElementById("btnClearFsDir");
+const fsDirName = document.getElementById("fsDirName");
+let fsDirHandle = null;
 const domainList = document.getElementById("domainList");
 const layoutSel = document.getElementById("layoutSel");
 const counterText = document.getElementById("counterText");
@@ -208,10 +216,21 @@ const viewPrefs = {
   fMinW: "0",
   fMinH: "0",
   namePattern: "",
+  lang: "auto",
   // Interacción de descarga en las cards: "click" (hover revela, click ejecuta,
   // por defecto — patrón estándar) | "hold" (hover sostenido ~700ms dispara).
   hoverDl: "click",
 };
+
+let currentLang = "es";
+function t(key, vars) {
+  return window.OperantI18n?.t(currentLang, key, vars) || key;
+}
+function applyLang(pref) {
+  currentLang = window.OperantI18n ? window.OperantI18n.resolveLang(pref) : "es";
+  window.OperantI18n?.apply(currentLang);
+}
+applyLang(viewPrefs.lang);
 
 const COUNTER_LABELS = {
   image: { s: "imagen", p: "imágenes", v: "a" },
@@ -959,39 +978,43 @@ function emptyReason() {
   if (total === 0) {
     if (state.reachable === false) {
       return {
-        title: "Página no escaneable",
-        hint: "Página del sistema (chrome:// o protegida). Pulsa «Actualizar» para re-escanear en páginas web estándar. Los streams (m3u8/mpd) se capturan solos vía webRequest.",
+        title: t("empty_unreachable_title"),
+        hint: t("empty_unreachable_hint"),
       };
     }
     return {
-      title: "Sin resultados",
-      hint: "Pulsa «Actualizar» para re-escaneo. Los streams (m3u8/mpd) se capturan solos vía webRequest.",
+      title: t("empty_title_init"),
+      hint: t("empty_hint_init"),
     };
   }
   const tabTotal = counts()[state.tab];
   if (tabTotal === 0) {
     const others = TABS.filter((t) => t !== state.tab && counts()[t] > 0);
     return {
-      title: `No hay ${TAB_LABELS[state.tab].toLowerCase()} en esta página`,
+      title: t("empty_tab_title", { label: t({ image: "tab_images", video: "tab_videos", audio: "tab_audio", file: "tab_files" }[state.tab]).toLowerCase() }),
       hint:
         others.length > 0
-          ? `Hay ${others.map((t) => `${counts()[t]} en ${TAB_LABELS[t]}`).join(" y ")}. Cambia de pestaña arriba.`
-          : "Cambia de pestaña o pulsa «Actualizar».",
+          ? t("empty_tab_others_hint", {
+              list: others
+                .map((tt) => t("empty_tab_others_item", { n: counts()[tt], label: t({ image: "tab_images", video: "tab_videos", audio: "tab_audio", file: "tab_files" }[tt]) }))
+                .join(currentLang === "en" ? " and " : " y "),
+            })
+          : t("empty_tab_hint"),
     };
   }
   if (hasActiveFilters()) {
     return {
-      title: "Nada coincide con los filtros",
-      hint: "Ajusta la búsqueda, el tamaño mínimo, la extensión o el dominio.",
+      title: t("empty_filters_title"),
+      hint: t("empty_filters_hint"),
     };
   }
   if (viewPrefs.hideSmall) {
     return {
-      title: `Todo oculto por «ocultar <10 KB»`,
-      hint: `Los ${tabTotal} ${TAB_LABELS[state.tab].toLowerCase()} de esta vista pesan menos de 10 KB. Desmarca la opción para verlos.`,
+      title: t("empty_hide_small_title"),
+      hint: t("empty_hide_small_hint", { n: tabTotal }),
     };
   }
-  return { title: "Nada coincide con los filtros", hint: "Ajusta la búsqueda o los filtros." };
+  return { title: t("empty_filters_title"), hint: t("empty_generic_hint") };
 }
 
 function render(opts = {}) {
@@ -1005,11 +1028,10 @@ function render(opts = {}) {
   // Contador dinámico de la pestaña activa (si existe en el DOM)
   if (counterText) {
     if (loading) {
-      counterText.textContent = "Escaneando…";
+      counterText.textContent = t("scanning");
     } else {
       const n = c[state.tab];
-      const lab = COUNTER_LABELS[state.tab];
-      counterText.textContent = `${n} ${n === 1 ? lab.s : lab.p} ${n === 1 ? `encontrad${lab.v}` : `encontrad${lab.v}s`}`;
+      counterText.textContent = t(`counter_${state.tab}_${n === 1 ? "one" : "other"}`, { n });
     }
   }
 
@@ -2174,7 +2196,7 @@ function showScanProgress(done, total, phase, found) {
   if (phase === "done" || (total > 0 && done >= total)) {
     btnStopScan.hidden = true;
     scanFill.style.width = "100%";
-    scanText.textContent = `Escaneo completado · ${count} medio${count === 1 ? "" : "s"} detectado${count === 1 ? "" : "s"} (100%)`;
+    scanText.textContent = t(count === 1 ? "scan_done_one" : "scan_done_many", { n: count });
     scanHideTimer = setTimeout(() => {
       scanBar.hidden = true;
     }, 450);
@@ -2806,6 +2828,7 @@ async function saveViewPrefs() {
   viewPrefs.fMinW = fMinW.value;
   viewPrefs.fMinH = fMinH.value;
   viewPrefs.namePattern = fNamePattern.value;
+  viewPrefs.lang = fLang.value;
   try {
     await chrome.storage.local.set({ viewPrefs });
   } catch {
@@ -2836,6 +2859,8 @@ async function loadViewPrefs() {
   fMinW.value = viewPrefs.fMinW || "0";
   fMinH.value = viewPrefs.fMinH || "0";
   fNamePattern.value = viewPrefs.namePattern || "";
+  fLang.value = viewPrefs.lang || "auto";
+  applyLang(viewPrefs.lang);
   if (TABS.includes(viewPrefs.tab)) state.tab = viewPrefs.tab;
   document.querySelectorAll(".tab").forEach((b) => {
     const on = b.dataset.tab === state.tab;
@@ -2846,6 +2871,13 @@ async function loadViewPrefs() {
 }
 
 const TABS_VIEWS = ["full", "masonry"];
+
+fLang.addEventListener("change", () => {
+  viewPrefs.lang = fLang.value;
+  saveViewPrefs();
+  applyLang(viewPrefs.lang);
+  render();
+});
 
 layoutSel.addEventListener("change", () => {
   viewPrefs.view = layoutSel.value;
@@ -3098,14 +3130,14 @@ async function downloadOne(item, indicator = null) {
   // 1. IMÁGENES Y ARCHIVOS DIRECTOS:
   // Nunca deben invocar yt-dlp, ffmpeg, DASH, HLS ni selectores de calidad de vídeo.
   if (item.type === "image" || item.type === "file") {
-    statusText.textContent = `Descargando ${dlName}…`;
+      statusText.textContent = t("st_downloading", { name: dlName });
     try {
       if (/^blob:|^data:/.test(item.url)) {
         const blob = await fetch(item.url).then((r) => r.blob());
         const objUrl = URL.createObjectURL(blob);
         await chrome.downloads.download({ url: objUrl, filename: dlName, conflictAction: "uniquify" });
         setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
-        statusText.textContent = `Descarga completada: ${dlName}`;
+        statusText.textContent = t("st_completed", { name: dlName });
         recordHistory(item, dlName);
         if (indicator) indicator.success();
         return;
@@ -3117,7 +3149,7 @@ async function downloadOne(item, indicator = null) {
         // anti-hotlink, red), se lanza y se activa la cadena de fallback.
         const r = await monitorDownload(id);
         if (!r.ok) throw new Error(r.error);
-        statusText.textContent = `Descarga completada: ${dlName} (${formatBytes(r.bytes)})`;
+        statusText.textContent = t("st_completed_size", { name: dlName, size: formatBytes(r.bytes) });
       });
       recordHistory(item, dlName);
       if (indicator) indicator.success();
@@ -3138,7 +3170,7 @@ async function downloadOne(item, indicator = null) {
             return;
           } catch {}
         }
-        statusText.textContent = `No se pudo descargar: ${dlName}`;
+        statusText.textContent = t("st_failed", { name: dlName });
         if (indicator) indicator.error();
         return;
       }
@@ -3233,6 +3265,12 @@ async function downloadOne(item, indicator = null) {
     openManifestQuality(item, parsed);
     return;
   }
+  if (c.strategy === "manifest" && c.manifest?.type === "dash" && !c.manifest.hasSeparateAudio) {
+    // DASH de una sola pista: ensamblado en navegador (init + segmentos en
+    // orden, streaming a OPFS). El de audio separado va arriba (host).
+    await runDashFast(item, item.url);
+    return;
+  }
   if (c.strategy === "manifest") {
     // Manifiesto no parseable (mpd raro u otro): remux con ffmpeg del host.
     const res = await chrome.runtime.sendMessage({ type: "ffmpeg-op", url: item.url, op: "hls-dash", options: { filename: dlName } });
@@ -3256,7 +3294,7 @@ async function downloadOne(item, indicator = null) {
     statusText.textContent = "Este elemento es metadata de stream (init segment), no un vídeo. Descarga el manifiesto/stream completo.";
     return;
   }
-  statusText.textContent = `Descargando ${dlName}… (cola de chunks)`;
+  statusText.textContent = t("st_downloading_queue", { name: dlName });
   const pageUrl = state.pageUrl || "";
   // Anti-hotlink: si hay una página real de origen, crear la regla DNR efímera
   // que inyecta su Referer a las peticiones de la extensión (verificado: la
@@ -3272,7 +3310,7 @@ async function downloadOne(item, indicator = null) {
   }
   const ok = await dlStart({ url: item.url, filename: dlName, dnrUrl: ruleId ? item.url : null, indicator });
   if (ok) {
-    statusText.textContent = `En cola: ${dlName}`;
+    statusText.textContent = t("st_queued", { name: dlName });
     // El historial se registra al COMPLETAR el job (dlFinish), no al encolar:
     // antes una descarga fallida quedaba en el historial como si hubiera ido.
   } else {
@@ -3353,6 +3391,112 @@ async function downloadInPageFallback(item) {
 // Pausable vía AbortController (downloadHls ya lo soporta); reanudar = reinicio.
 // Devuelve una PROMESA {ok} | {ok:false,error} que se resuelve al terminar el
 // job — permite al flujo de calidades encadenar fallbacks (navegador→host).
+function runDashFast(item, manifestUrl) {
+  return new Promise((resolve) => {
+    const job = {
+      id: dlNextId++,
+      url: manifestUrl,
+      name: downloadName(item, visibleIndexOf(item)).replace(/\.(m3u8|mpd)$/i, ""),
+      status: "queued",
+      received: 0,
+      total: 0,
+      error: null,
+      dnrUrl: null,
+      indicator: null,
+      kind: "dash",
+      ac: new AbortController(),
+      paused: false,
+      failed: false,
+      chunks: null,
+      count: 0,
+      nextChunk: 0,
+      item,
+      hostsTouched: new Set(),
+      _resolve: resolve,
+    };
+    dlJobs.set(job.id, job);
+    dlBroadcast();
+    dlPump();
+  });
+}
+
+async function dlRunDashJob(job) {
+  const pageUrl = state.pageUrl || "";
+  const hostsTouched = job.hostsTouched || new Set();
+  job.hostsTouched = hostsTouched;
+  const dashSink = await dlMakeStreamingSink(job, "operant-dash");
+  try {
+    const result = await OperantDash.downloadDash({
+      url: job.url,
+      signal: job.ac.signal,
+      streamSink: dashSink?.sink || null,
+      beforeFetch: async (segUrl) => {
+        try {
+          const host = new URL(segUrl).hostname;
+          if (pageUrl && /^https?:/.test(segUrl) && !hostsTouched.has(host)) {
+            hostsTouched.add(host);
+            const r = await chrome.runtime.sendMessage({ type: "set-dnr-referer-host", host, pageUrl });
+            if (!r?.ok) hostsTouched.delete(host);
+          }
+        } catch {
+          /* sin regla por host: el fetch con <all_urls> suele bastar */
+        }
+      },
+      onProgress: (done, total, bytes) => {
+        job.received = bytes;
+        job.total = total;
+        dlBroadcast();
+      },
+    });
+    job.status = "assembling";
+    dlBroadcast();
+    const name = /\.mpd$/i.test(job.name)
+      ? job.name.replace(/\.mpd$/i, ".mp4")
+      : /\.\w+$/.test(job.name)
+        ? job.name.replace(/\.\w+$/, ".mp4")
+        : job.name + ".mp4";
+    let deliverBlob = result.blob;
+    if (result.streamed && dashSink) deliverBlob = await dashSink.finishFile();
+    await dlDeliver(deliverBlob, { ...job, name });
+    await dashSink?.cleanup();
+    job.status = "done";
+    dlReportIndicator(job, "done");
+    dlBroadcast();
+    const mb = (result.bytes / 1048576).toFixed(1);
+    statusText.textContent = `Descargado DASH: ${result.segments} segmentos, ${mb} MB.`;
+    if (job.item) recordHistory(job.item, job.finalName || name);
+    else recordJobHistory({ ...job, name });
+    job._resolve?.({ ok: true });
+    job._resolve = null;
+  } catch (e) {
+    await dashSink?.cleanup();
+    if (job.paused) {
+      job.status = "paused";
+      dlBroadcast();
+      job._resolve?.({ ok: false, error: "en pausa" });
+      job._resolve = null;
+      return;
+    }
+    job.status = "error";
+    job.error = String(e?.message || e);
+    dlReportIndicator(job, "error");
+    statusText.textContent = `Ruta rápida DASH falló: ${job.error}`;
+    job._resolve?.({ ok: false, error: job.error });
+    job._resolve = null;
+  }
+  dlBroadcast();
+  for (const host of hostsTouched) {
+    chrome.runtime.sendMessage({ type: "clear-dnr-referer-host", host }).catch(() => {});
+  }
+  job.hostsTouched = new Set();
+  setTimeout(() => {
+    if (dlJobs.has(job.id)) {
+      dlJobs.delete(job.id);
+      dlBroadcast();
+    }
+  }, 60000);
+}
+
 function runHlsFast(item, playlistUrl) {
   return new Promise((resolve) => {
     const job = {
@@ -3382,6 +3526,41 @@ function runHlsFast(item, playlistUrl) {
   });
 }
 
+// Sink OPFS compartido (HLS/DASH): fichero temporal donde el motor escribe
+// los segmentos en orden según llegan. finishFile() cierra y devuelve el
+// File para entregar; cleanup() aborta y borra el temporal (éxito o error).
+async function dlMakeStreamingSink(job, dirName) {
+  let writable = null;
+  let handle = null;
+  let tmpName = null;
+  let dir = null;
+  try {
+    if (!navigator.storage?.getDirectory) return null;
+    const root = await navigator.storage.getDirectory();
+    dir = await root.getDirectoryHandle(dirName, { create: true });
+    tmpName = `job-${job.id}-${Date.now()}.tmp`;
+    handle = await dir.getFileHandle(tmpName, { create: true });
+    writable = await handle.createWritable();
+  } catch {
+    return null;
+  }
+  return {
+    sink: { write: async (part) => { await writable.write(part); } },
+    async finishFile() {
+      await writable.close();
+      writable = null;
+      return await handle.getFile();
+    },
+    async cleanup() {
+      try { if (writable) await writable.abort(); } catch {}
+      writable = null;
+      if (dir && tmpName) {
+        try { await dir.removeEntry(tmpName); } catch {}
+      }
+    },
+  };
+}
+
 async function dlRunHlsJob(job) {
   const pageUrl = state.pageUrl || "";
   const hostsTouched = job.hostsTouched;
@@ -3399,34 +3578,9 @@ async function dlRunHlsJob(job) {
   // Destino OPFS en streaming: el motor escribe los segmentos en orden a un
   // fichero temporal según llegan (RAM acotada por la ventana de
   // concurrencia, no por el tamaño). Sin OPFS, Blob en memoria como siempre.
-  let hlsTmpHandle = null;
-  let hlsWritable = null;
-  let hlsTmpName = null;
-  const streamSink = await (async () => {
-    try {
-      if (!navigator.storage?.getDirectory) return null;
-      const root = await navigator.storage.getDirectory();
-      const dir = await root.getDirectoryHandle("operant-hls", { create: true });
-      hlsTmpName = `job-${job.id}-${Date.now()}.tmp`;
-      hlsTmpHandle = await dir.getFileHandle(hlsTmpName, { create: true });
-      hlsWritable = await hlsTmpHandle.createWritable();
-      return { write: async (part) => { await hlsWritable.write(part); } };
-    } catch {
-      return null;
-    }
-  })();
-  const cleanupHlsTmp = async () => {
-    try { if (hlsWritable) await hlsWritable.abort(); } catch {}
-    hlsWritable = null;
-    if (hlsTmpHandle && hlsTmpName) {
-      try {
-        const root = await navigator.storage.getDirectory();
-        const dir = await root.getDirectoryHandle("operant-hls");
-        await dir.removeEntry(hlsTmpName);
-      } catch {}
-      hlsTmpHandle = null;
-    }
-  };
+  const hlsSink = await dlMakeStreamingSink(job, "operant-hls");
+  const streamSink = hlsSink?.sink || null;
+  const cleanupHlsTmp = async () => { if (hlsSink) await hlsSink.cleanup(); };
   try {
     const result = await HLSFast.downloadHls({
       url: job.url,
@@ -3467,11 +3621,7 @@ async function dlRunHlsJob(job) {
     const ext = result.kind === "ts" ? ".ts" : ".mp4";
     const name = /\.\w+$/.test(job.name) ? job.name.replace(/\.\w+$/, ext) : job.name + ext;
     let deliverBlob = result.blob;
-    if (result.streamed && hlsWritable && hlsTmpHandle) {
-      await hlsWritable.close();
-      hlsWritable = null;
-      deliverBlob = await hlsTmpHandle.getFile();
-    }
+    if (result.streamed && hlsSink) deliverBlob = await hlsSink.finishFile();
     await dlDeliver(deliverBlob, { ...job, name });
     await cleanupHlsTmp();
     job.status = "done";
@@ -3675,7 +3825,7 @@ function dlCancel(job) {
     return;
   }
   try { job.ac?.abort(); } catch {}
-  if (job.kind === "hls") {
+  if (job.kind === "hls" || job.kind === "dash") {
     if (job._resolve) {
       job._resolve({ ok: false, error: "cancelado por el usuario" });
       job._resolve = null;
@@ -3905,6 +4055,7 @@ async function dlSwFallback(job) {
 
 async function dlRunJob(job) {
   if (job.kind === "hls") return dlRunHlsJob(job);
+  if (job.kind === "dash") return dlRunDashJob(job);
   const signal = job.ac.signal;
   try {
     if (!job.chunks) {
@@ -4228,7 +4379,57 @@ async function dlFinish(job, chunks) {
   }, 60000);
 }
 
+async function restoreFsDir() {
+  const field = document.getElementById("fsDirField");
+  if (!window.OperantFsTarget?.isFsAccessSupported()) {
+    if (field) field.hidden = true;
+    return;
+  }
+  try {
+    const handle = await window.OperantFsTarget.loadDirHandle();
+    if (handle) {
+      fsDirHandle = handle;
+      fsDirName.textContent = handle.name;
+      btnClearFsDir.hidden = false;
+    }
+  } catch {
+    /* sin carpeta previa */
+  }
+}
+
+btnPickDir.addEventListener("click", async () => {
+  try {
+    const handle = await window.showDirectoryPicker({ mode: "readwrite" });
+    fsDirHandle = handle;
+    fsDirName.textContent = handle.name;
+    btnClearFsDir.hidden = false;
+    await window.OperantFsTarget?.saveDirHandle(handle);
+    statusText.textContent = `Carpeta destino: ${handle.name} (las descargas por cola, HLS, DASH y grabaciones se guardarán ahí).`;
+  } catch {
+    /* cancelado por el usuario: sin cambio */
+  }
+});
+
+btnClearFsDir.addEventListener("click", async () => {
+  fsDirHandle = null;
+  fsDirName.textContent = "";
+  btnClearFsDir.hidden = true;
+  await window.OperantFsTarget?.clearDirHandle();
+});
+
 async function dlDeliver(blob, job) {
+  // Carpeta destino elegida (FS Access): si el permiso sigue concedido, el
+  // fichero va ahí en vez del gestor de descargas. Sin gesto en este punto
+  // async, un permiso "prompt" no se puede pedir: decideDeliverTarget cae
+  // a chrome.downloads en ese caso. Las descargas directas por URL
+  // (downloadOne) no pasan por aquí y usan el gestor del navegador.
+  if (fsDirHandle && window.OperantFsTarget) {
+    const perm = await window.OperantFsTarget.queryWritePermission(fsDirHandle).catch(() => "denied");
+    if (window.OperantFsTarget.decideDeliverTarget({ hasHandle: true, permission: perm }) === "fs") {
+      job.finalName = await window.OperantFsTarget.writeBlobToDir(fsDirHandle, job.name, blob);
+      return;
+    }
+  }
   const objUrl = URL.createObjectURL(blob);
   try {
     const downloadId = await chrome.downloads.download({ url: objUrl, filename: job.name, conflictAction: "uniquify" });
@@ -4701,7 +4902,7 @@ async function requestState() {
   stateReqInFlight = true;
   loading = true;
   render();
-  statusText.textContent = "Escaneando…";
+  statusText.textContent = t("scanning");
   let res = null;
   try {
     res = await withTimeout(chrome.runtime.sendMessage({ type: "get-state", tabId: state.tabId }), 8000);
@@ -4714,7 +4915,7 @@ async function requestState() {
     await applyPersistedSelection();
     state.reachable = !!res.reachable;
     statusText.textContent = res.reachable
-      ? `${state.items.length} medios detectados`
+      ? `${t("st_detected_count", { n: state.items.length })}`
       : "";
   } else {
     // El SW no respondió (MV3 dormido, recarga de extensión…). NO se vacían
@@ -4746,7 +4947,7 @@ function populateExtOptions() {
   fExt.textContent = "";
   const all = document.createElement("option");
   all.value = "";
-  all.textContent = "Tipo: todo";
+  all.textContent = t("ext_all");
   fExt.appendChild(all);
   for (const e of [...exts].sort()) {
     const opt = document.createElement("option");
@@ -5294,7 +5495,7 @@ btnScreenRec.addEventListener("click", () => {
 btnRecord.addEventListener("click", async () => {
   if (recState === "recording" || recState === "starting") {
     chrome.runtime.sendMessage({ type: "record-stop" }).catch(() => {});
-    statusText.textContent = "Parando la grabación…";
+    statusText.textContent = t("st_rec_stopping");
     return;
   }
   if (recState !== "idle") return; // transfiriendo/ensamblando: no tocar
@@ -5322,7 +5523,7 @@ btnRefresh.addEventListener("click", async () => {
   }
   if (res && Array.isArray(res.items)) {
     setItems(res.items);
-    statusText.textContent = `${state.items.length} medios detectados`;
+    statusText.textContent = `${t("st_detected_count", { n: state.items.length })}`;
     render();
   } else {
     statusText.textContent = "No se pudo re-escanear (página no escaneable).";
@@ -5586,11 +5787,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     stateRenderTimer = setTimeout(() => {
       applyPersistedSelection().then(applyStateUpdate);
     }, 250);
-    statusText.textContent = `${state.items.length} medios detectados`;
+    statusText.textContent = `${t("st_detected_count", { n: state.items.length })}`;
     if (!scanBar.hidden) {
       scanFill.style.width = "100%";
       const count = state.items.length;
-      scanText.textContent = `Escaneo completado · ${count} medio${count === 1 ? "" : "s"} detectado${count === 1 ? "" : "s"} (100%)`;
+      scanText.textContent = t(count === 1 ? "scan_done_one" : "scan_done_many", { n: count });
       clearTimeout(scanHideTimer);
       scanHideTimer = setTimeout(() => { scanBar.hidden = true; }, 450);
     }
@@ -5871,6 +6072,7 @@ if (btnReconnectHost) {
     overlayMinSizeInput.value = String(Number.isFinite(min) && min >= 0 ? min : 0);
   }
   await restoreDlJobs();
+  await restoreFsDir();
   await retargetTab();
   // Bandera del menú contextual "Grabar pantalla": si el panel no existía
   // aún, el SW la dejó en session storage y aquí se recoge (una sola vez).

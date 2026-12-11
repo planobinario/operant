@@ -289,7 +289,9 @@ const panelEval = (p, expr, label, ms = 12000) =>
     skeletons: document.querySelectorAll('#grid .card.skeleton').length
   })`);
   check(s4c.emptyHidden === false, `vacio visible cuando el filtro excluye todo`);
-  check(s4c.title.includes("Nada coincide"), `titulo del vacio correcto ("${s4c.title}")`);
+  // Bilingüe a propósito: la UI sigue el idioma del navegador (en un runner
+  // en-US el título viene en inglés y debe pasar igual).
+  check(/Nada coincide|Nothing matches/.test(s4c.title), `titulo del vacio correcto ("${s4c.title}")`);
   check(s4c.skeletons === 0, `sin skeletons en el estado vacio`);
   await panel4.evaluate(`(() => { const i = document.getElementById('search'); i.value = ''; i.dispatchEvent(new Event('input')); })()`);
   await sleep(400);

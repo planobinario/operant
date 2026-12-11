@@ -15,11 +15,11 @@
     <header class="topbar">
       <!-- Selector masivo -->
       <div class="top-sel">
-        <label class="check selcheck" title="Seleccionar todos los visibles (con filtros activos)">
-          <input type="checkbox" id="chkSelectAll" /> <span class="sel-label">Todo</span>
+        <label class="check selcheck" title="Seleccionar todos los visibles (con filtros activos)" data-i18n-title="sel_all_title">
+          <input type="checkbox" id="chkSelectAll" /> <span class="sel-label" data-i18n="sel_all">Todo</span>
         </label>
         <span id="selInfo" class="sel-info" hidden></span>
-        <button id="btnClearSel" class="chip-btn mini" hidden title="Limpiar selección">✕</button>
+        <button id="btnClearSel" class="chip-btn mini" hidden title="Limpiar selección" data-i18n-title="clear_sel_title">✕</button>
       </div>
 
       <!-- Buscador integrado -->
@@ -29,7 +29,7 @@
           id="search"
           class="search"
           type="search"
-          placeholder="Buscar (Ctrl+F)…"
+          placeholder="Buscar (Ctrl+F)…" data-i18n-ph="search_ph"
           autocomplete="off"
           spellcheck="false"
         />
@@ -37,29 +37,31 @@
 
       <!-- Acciones de cabecera: Zip normalizado + Vista + Acciones rápidas -->
       <div class="top-actions">
-        <button id="btnZip" class="chip-btn primary zip-btn" disabled title="Descargar elementos seleccionados en archivo zip">
+        <button id="btnZip" class="chip-btn primary zip-btn" disabled title="Descargar elementos seleccionados en archivo zip" data-i18n-title="zip_title">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
           <span class="zip-text">Zip</span>
         </button>
-        <select id="layoutSel" class="ctl view-select" title="Vista">
+        <select id="layoutSel" class="ctl view-select" title="Vista" data-i18n-title="layout_title">
           <option value="full">☰ Full</option>
           <option value="masonry">▤ Masonry</option>
         </select>
-        <button id="btnRefresh" class="icon-btn" title="Re-escaneo manual (muestra progreso)" aria-label="Actualizar">⟳</button>
-        <button id="btnCompanionHeader" class="icon-btn" title="Operant Companion (yt-dlp / ffmpeg)" aria-label="Operant Companion">
+        <button id="btnRefresh" class="icon-btn" title="Re-escaneo manual (muestra progreso)" data-i18n-title="refresh_title" aria-label="Actualizar" data-i18n-aria="refresh_aria">⟳</button>
+        <button id="btnCompanionHeader" class="icon-btn" title="Operant Companion (yt-dlp / ffmpeg)" data-i18n-title="companion_title" aria-label="Operant Companion" data-i18n-aria="companion_title">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><path d="M12 19h8"/></svg>
         </button>
-        <button id="btnRecord" class="icon-btn" title="Grabar vídeo (buffers MSE, requiere host nativo)" aria-label="Grabar vídeo" aria-pressed="false">
+        <button id="btnRecord" class="icon-btn" title="Grabar vídeo (buffers MSE, requiere host nativo)" data-i18n-title="record_title" aria-label="Grabar vídeo" data-i18n-aria="record_aria" aria-pressed="false">
           <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>
         </button>
-        <button id="btnScreenRec" class="icon-btn" hidden title="Grabar pantalla de la pestaña (fallback cuando no hay stream directo)" aria-label="Grabar pantalla de la pestaña" aria-pressed="false">
+        <button id="btnScreenRec" class="icon-btn" hidden title="Grabar pantalla de la pestaña (fallback cuando no hay stream directo)" data-i18n-title="screenrec_title" aria-label="Grabar pantalla de la pestaña" data-i18n-aria="screenrec_aria" aria-pressed="false">
           <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>
         </button>
         <button
           id="btnFilter"
           class="icon-btn"
           title="Ajustes y opciones (tema, descargas, filtros)"
+          data-i18n-title="filter_title"
           aria-label="Ajustes"
+          data-i18n-aria="filter_aria"
           aria-expanded="false"
         >
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -74,22 +76,22 @@
       <!-- yt-dlp directo: visible solo con el companion instalado (lo decide
            renderNativeChip). Antes era un botón vacío con display:none
            inline: la lógica de visibilidad existía pero jamás se veía. -->
-      <button id="btnYtdl" class="chip-btn" hidden title="Descargar el primer vídeo/audio visible con yt-dlp">⬇ yt-dlp</button>
+      <button id="btnYtdl" class="chip-btn" hidden title="Descargar el primer vídeo/audio visible con yt-dlp" data-i18n-title="ytdl_title">⬇ yt-dlp</button>
       <button id="btnDl" hidden></button>
     </header>
 
     <!-- Fila 3: pestañas independientes con contador propio -->
     <nav class="tabs" role="tablist">
-      <button data-tab="image" class="tab active" role="tab" aria-selected="true">
+      <button data-tab="image" class="tab active" role="tab" aria-selected="true" data-i18n="tab_images">
         Imágenes <span class="count" id="countImage">0</span>
       </button>
-      <button data-tab="video" class="tab" role="tab" aria-selected="false">
+      <button data-tab="video" class="tab" role="tab" aria-selected="false" data-i18n="tab_videos">
         Vídeos <span class="count" id="countVideo">0</span>
       </button>
-      <button data-tab="audio" class="tab" role="tab" aria-selected="false">
+      <button data-tab="audio" class="tab" role="tab" aria-selected="false" data-i18n="tab_audio">
         Audio <span class="count" id="countAudio">0</span>
       </button>
-      <button data-tab="file" class="tab" role="tab" aria-selected="false">
+      <button data-tab="file" class="tab" role="tab" aria-selected="false" data-i18n="tab_files">
         Archivos <span class="count" id="countFile">0</span>
       </button>
     </nav>
@@ -97,8 +99,8 @@
     <!-- Progreso real de escaneo (gradiente violeta->cian) -->
     <div id="scanBar" class="scanbar" hidden>
       <div class="scanbar-track"><div id="scanFill" class="scanbar-fill" style="width: 0%"></div></div>
-      <span id="scanText" class="scanbar-text">Analizando…</span>
-      <button id="btnStopScan" class="chip-btn mini" title="Detener escaneo" hidden>✕</button>
+      <span id="scanText" class="scanbar-text" data-i18n="scan_text">Analizando…</span>
+      <button id="btnStopScan" class="chip-btn mini" title="Detener escaneo" data-i18n-title="stop_scan_title" hidden>✕</button>
     </div>
 
     <!-- Barra sutil de estado (reemplaza al footer inferior) -->
@@ -110,29 +112,37 @@
     <!-- Popover de opciones y ajustes -->
     <div id="filterPop" class="popover" hidden>
       <div class="pop-header">
-        <span class="pop-title">Ajustes &amp; Opciones</span>
+        <span class="pop-title" data-i18n="settings_title">Ajustes &amp; Opciones</span>
       </div>
       <div class="pop-section theme-section">
-        <span class="pop-label">Tema</span>
+        <span class="pop-label" data-i18n="theme_label">Tema</span>
         <div class="theme-segmented">
-          <button type="button" class="theme-segment-btn" data-theme-val="dark" title="Tema oscuro (Warm Ink)">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg> Oscuro
+          <button type="button" class="theme-segment-btn" data-theme-val="dark" title="Tema oscuro (Warm Ink)" data-i18n-title="theme_dark_title">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg> <span data-i18n="theme_dark">Oscuro</span>
           </button>
-          <button type="button" class="theme-segment-btn" data-theme-val="light" title="Tema claro (Paper Light)">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2"/></svg> Blanco
+          <button type="button" class="theme-segment-btn" data-theme-val="light" title="Tema claro (Paper Light)" data-i18n-title="theme_light_title">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2"/></svg> <span data-i18n="theme_light">Blanco</span>
           </button>
-          <button type="button" class="theme-segment-btn" data-theme-val="system" title="Detectar según el sistema">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg> Auto
+          <button type="button" class="theme-segment-btn" data-theme-val="system" title="Detectar según el sistema" data-i18n-title="theme_auto_title">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg> <span data-i18n="theme_auto">Auto</span>
           </button>
+        </div>
+        <div class="pop-field" style="margin-top:8px">
+          <label class="pop-field-label" for="fLang" data-i18n="lang_label">Idioma</label>
+          <select id="fLang" class="ctl">
+            <option value="auto" data-i18n="lang_auto">Automático</option>
+            <option value="es" data-i18n="lang_es">Español</option>
+            <option value="en" data-i18n="lang_en">English</option>
+          </select>
         </div>
       </div>
       <div class="pop-section filters-section">
-        <span class="pop-label">Filtros &amp; Orden</span>
+        <span class="pop-label" data-i18n="filters_label">Filtros &amp; Orden</span>
         <div class="pop-row-grid">
           <div class="pop-field">
-            <label class="pop-field-label" for="fMinSize">Tamaño mín.</label>
+            <label class="pop-field-label" for="fMinSize" data-i18n="minsize_label">Tamaño mín.</label>
             <select id="fMinSize" class="ctl">
-              <option value="0">Tamaño: todo</option>
+              <option value="0" data-i18n="size_all">Tamaño: todo</option>
               <option value="10">&gt;10 KB</option>
               <option value="100">&gt;100 KB</option>
               <option value="1024">&gt;1 MB</option>
@@ -140,89 +150,95 @@
             </select>
           </div>
           <div class="pop-field">
-            <label class="pop-field-label" for="fExt">Extensión</label>
+            <label class="pop-field-label" for="fExt" data-i18n="ext_label">Extensión</label>
             <select id="fExt" class="ctl">
-              <option value="">Tipo: todo</option>
+              <option value="" data-i18n="ext_all">Tipo: todo</option>
             </select>
           </div>
           <div class="pop-field">
-            <label class="pop-field-label" for="sortBy">Ordenar</label>
+            <label class="pop-field-label" for="sortBy" data-i18n="sort_label">Ordenar</label>
             <select id="sortBy" class="ctl">
-              <option value="smart" selected>Orden: web (grandes primero)</option>
-              <option value="size">Orden: tamaño / peso</option>
-              <option value="dims">Orden: dimensiones</option>
-              <option value="detect">Orden: detección pura</option>
-              <option value="domain">Orden: dominio</option>
+              <option value="smart" data-i18n="sort_smart" selected>Orden: web (grandes primero)</option>
+              <option value="size" data-i18n="sort_size">Orden: tamaño / peso</option>
+              <option value="dims" data-i18n="sort_dims">Orden: dimensiones</option>
+              <option value="detect" data-i18n="sort_detect">Orden: detección pura</option>
+              <option value="domain" data-i18n="sort_domain">Orden: dominio</option>
             </select>
           </div>
           <div class="pop-field">
-            <label class="pop-field-label" for="fDomain">Dominio</label>
-            <input id="fDomain" class="ctl domain" type="text" placeholder="dominio…" list="domainList" autocomplete="off" spellcheck="false" />
+            <label class="pop-field-label" for="fDomain" data-i18n="domain_label">Dominio</label>
+            <input id="fDomain" class="ctl domain" type="text" placeholder="dominio…" data-i18n-ph="domain_ph" list="domainList" autocomplete="off" spellcheck="false" />
             <datalist id="domainList"></datalist>
           </div>
           <div class="pop-field">
-            <label class="pop-field-label" for="fMinW">Ancho mín.</label>
-            <input id="fMinW" class="ctl" type="number" min="0" max="10000" step="10" value="0" placeholder="0 px" title="Ocultar imágenes más estrechas que esto (las de dimensiones desconocidas se quedan)" />
+            <label class="pop-field-label" for="fMinW" data-i18n="minw_label">Ancho mín.</label>
+            <input id="fMinW" class="ctl" type="number" min="0" max="10000" step="10" value="0" placeholder="0 px" title="Ocultar imágenes más estrechas que esto (las de dimensiones desconocidas se quedan)" data-i18n-title="minw_title" />
           </div>
           <div class="pop-field">
-            <label class="pop-field-label" for="fMinH">Alto mín.</label>
-            <input id="fMinH" class="ctl" type="number" min="0" max="10000" step="10" value="0" placeholder="0 px" title="Ocultar imágenes más bajas que esto (las de dimensiones desconocidas se quedan)" />
+            <label class="pop-field-label" for="fMinH" data-i18n="minh_label">Alto mín.</label>
+            <input id="fMinH" class="ctl" type="number" min="0" max="10000" step="10" value="0" placeholder="0 px" title="Ocultar imágenes más bajas que esto (las de dimensiones desconocidas se quedan)" data-i18n-title="minh_title" />
           </div>
           <div class="pop-field">
-            <label class="pop-field-label" for="fNamePattern">Patrón de nombre</label>
-            <input id="fNamePattern" class="ctl" type="text" placeholder="{name} - {n}" autocomplete="off" spellcheck="false" title="Patrón para los ficheros descargados. Tokens: {name} {ext} {n} (posición 01, 02…) {domain} {title} {date} (AAAAMMDD) {w} {h}. Vacío = nombre automático." />
+            <label class="pop-field-label" for="fNamePattern" data-i18n="pattern_label">Patrón de nombre</label>
+            <input id="fNamePattern" class="ctl" type="text" placeholder="{name} - {n}" autocomplete="off" spellcheck="false" title="Patrón para los ficheros descargados. Tokens: {name} {ext} {n} (posición 01, 02…) {domain} {title} {date} (AAAAMMDD) {w} {h}. Vacío = nombre automático." data-i18n-title="pattern_title" />
           </div>
         </div>
       </div>
       <div class="pop-section row">
-        <label class="pop-label" for="thumbSize">Tamaño</label>
-        <input type="range" id="thumbSize" min="64" max="240" value="120" title="Tamaño de thumbnail (masonry)" />
+        <label class="pop-label" for="thumbSize" data-i18n="thumb_label">Tamaño</label>
+        <input type="range" id="thumbSize" min="64" max="240" value="120" title="Tamaño de thumbnail (masonry)" data-i18n-title="thumb_title" />
         <span id="thumbVal" class="pop-hint">120</span>
       </div>
       <div class="pop-section row">
-        <label class="pop-label" for="dlMode">Descarga</label>
-        <select id="dlMode" title="Cómo se dispara la descarga desde las cards">
-          <option value="click">click en el botón (recomendado)</option>
-          <option value="hold">hover sostenido ~700 ms</option>
+        <label class="pop-label" for="dlMode" data-i18n="dl_label">Descarga</label>
+        <select id="dlMode" title="Cómo se dispara la descarga desde las cards" data-i18n-title="dl_title">
+          <option value="click" data-i18n="dl_click">click en el botón (recomendado)</option>
+          <option value="hold" data-i18n="dl_hold">hover sostenido ~700 ms</option>
         </select>
         <span class="pop-hint"></span>
       </div>
+      <div class="pop-section row" id="fsDirField">
+        <label class="pop-label" data-i18n="fs_dir_label">Carpeta destino</label>
+        <button id="btnPickDir" class="chip-btn" data-i18n="fs_pick">Elegir carpeta…</button>
+        <span id="fsDirName" class="pop-hint"></span>
+        <button id="btnClearFsDir" class="chip-btn mini" hidden data-i18n-title="fs_clear_title" title="Quitar carpeta destino">✕</button>
+      </div>
       <div class="pop-section checks">
-        <label class="check" title="Ocultar imágenes conocidas <10 KB (iconos/trackers)">
+        <label class="check" title="Ocultar imágenes conocidas <10 KB (iconos/trackers)" data-i18n-title="chk_hide_small_title" data-i18n="chk_hide_small">
           <input type="checkbox" id="chkHideSmall" /> ocultar &lt;10 KB
         </label>
-        <label class="check" title="Resaltar posibles duplicados (mismo recurso, distinto CDN)">
+        <label class="check" title="Resaltar posibles duplicados (mismo recurso, distinto CDN)" data-i18n-title="chk_dupes_title" data-i18n="chk_dupes">
           <input type="checkbox" id="chkDupes" checked /> resaltar duplicados
         </label>
-        <label class="check" title="Auto-detectar cambios (SPAs)">
+        <label class="check" title="Auto-detectar cambios (SPAs)" data-i18n-title="chk_auto_title" data-i18n="chk_auto">
           <input type="checkbox" id="btnAuto" checked /> auto-detect
         </label>
-        <label class="check" title="Botón flotante sobre las imágenes/vídeos en la página real (sin abrir el panel)">
+        <label class="check" title="Botón flotante sobre las imágenes/vídeos en la página real (sin abrir el panel)" data-i18n-title="chk_overlay_title" data-i18n="chk_overlay">
           <input type="checkbox" id="chkOverlay" checked /> overlay en la página
         </label>
-        <label class="check" title="Ignorar imágenes SVG en el overlay (iconos/logos)">
+        <label class="check" title="Ignorar imágenes SVG en el overlay (iconos/logos)" data-i18n-title="chk_overlay_svg_title" data-i18n="chk_overlay_svg">
           <input type="checkbox" id="chkOverlayIgnoreSvg" checked /> overlay: ignorar SVG
         </label>
       </div>
       <div class="pop-section row">
-        <label class="pop-label" for="overlayMinSize">Overlay: tamaño mín.</label>
-        <input type="number" id="overlayMinSize" min="0" max="500" step="8" value="0" title="Tamaño mínimo (px del lado menor) para mostrar el overlay; 0 = sin mínimo" />
+        <label class="pop-label" for="overlayMinSize" data-i18n="overlay_min_label">Overlay: tamaño mín.</label>
+        <input type="number" id="overlayMinSize" min="0" max="500" step="8" value="0" title="Tamaño mínimo (px del lado menor) para mostrar el overlay; 0 = sin mínimo" data-i18n-title="overlay_min_title" />
         <span class="pop-hint">px</span>
       </div>
       <div class="pop-actions">
-        <button id="btnExport" class="chip-btn" title="Exportar URLs filtradas (.txt)">Exportar URLs</button>
-        <button id="btnHistory" class="chip-btn" title="Historial de descargas">Historial</button>
-        <button id="btnProcess" class="chip-btn" title="Procesar con ffmpeg (host nativo)">Procesar</button>
-        <button id="btnClearFilters" class="chip-btn" title="Quitar búsqueda y filtros">Limpiar filtros</button>
+        <button id="btnExport" class="chip-btn" title="Exportar URLs filtradas (.txt)" data-i18n-title="btn_export_title" data-i18n="btn_export">Exportar URLs</button>
+        <button id="btnHistory" class="chip-btn" title="Historial de descargas" data-i18n-title="btn_history_title" data-i18n="btn_history">Historial</button>
+        <button id="btnProcess" class="chip-btn" title="Procesar con ffmpeg (host nativo)" data-i18n-title="btn_process_title" data-i18n="btn_process">Procesar</button>
+        <button id="btnClearFilters" class="chip-btn" title="Quitar búsqueda y filtros" data-i18n-title="btn_clear_filters_title" data-i18n="btn_clear_filters">Limpiar filtros</button>
       </div>
     </div>
 
-    <main id="grid" class="grid" tabindex="0" aria-label="Resultados detectados. Flechas para recorrer, Intro para abrir."><div id="sentinel"></div></main>
+    <main id="grid" class="grid" tabindex="0" aria-label="Resultados detectados. Flechas para recorrer, Intro para abrir." data-i18n-aria="grid_aria"><div id="sentinel"></div></main>
 
     <div id="empty" class="empty" hidden>
-      <p id="emptyTitle">Sin resultados</p>
-      <p id="emptyHint">Pulsa «Actualizar» para re-escaneo. Los streams (m3u8/mpd) se capturan solos vía webRequest.</p>
-      <button id="btnEmptyReset" class="chip-btn" hidden>Limpiar filtros</button>
+      <p id="emptyTitle" data-i18n="empty_title_init">Sin resultados</p>
+      <p id="emptyHint" data-i18n="empty_hint_init">Pulsa «Actualizar» para re-escaneo. Los streams (m3u8/mpd) se capturan solos vía webRequest.</p>
+      <button id="btnEmptyReset" class="chip-btn" hidden data-i18n="btn_clear_filters">Limpiar filtros</button>
     </div>
 
 
@@ -232,18 +248,18 @@
       <div class="lightbox-head">
         <div class="lb-title" id="lbTitle"></div>
         <div class="lb-tools">
-          <button id="lbZoomOut" class="icon-btn" title="Alejar">−</button>
+          <button id="lbZoomOut" class="icon-btn" title="Alejar" data-i18n-title="lb_zoom_out">−</button>
           <span id="lbZoomVal" class="pop-hint">100%</span>
-          <button id="lbZoomIn" class="icon-btn" title="Acercar">+</button>
-          <button id="lbReset" class="icon-btn" title="Restablecer zoom">⟲</button>
-          <button id="lbDownload" class="chip-btn" title="Descargar">↓</button>
-          <button id="lbOpen" class="chip-btn" title="Abrir en pestaña nueva">↗</button>
-          <button id="lbClose" class="icon-btn" title="Cerrar (Esc)">✕</button>
+          <button id="lbZoomIn" class="icon-btn" title="Acercar" data-i18n-title="lb_zoom_in">+</button>
+          <button id="lbReset" class="icon-btn" title="Restablecer zoom" data-i18n-title="lb_reset">⟲</button>
+          <button id="lbDownload" class="chip-btn" title="Descargar" data-i18n-title="lb_download">↓</button>
+          <button id="lbOpen" class="chip-btn" title="Abrir en pestaña nueva" data-i18n-title="lb_open">↗</button>
+          <button id="lbClose" class="icon-btn" title="Cerrar (Esc)" data-i18n-title="lb_close">✕</button>
         </div>
       </div>
       <div id="lbStage" class="lightbox-stage">
-        <button id="lbPrev" class="icon-btn lb-nav" title="Anterior (←)" aria-label="Anterior" hidden>‹</button>
-        <button id="lbNext" class="icon-btn lb-nav" title="Siguiente (→)" aria-label="Siguiente" hidden>›</button>
+        <button id="lbPrev" class="icon-btn lb-nav" title="Anterior (←)" data-i18n-title="lb_prev" aria-label="Anterior" data-i18n-aria="lb_prev" hidden>‹</button>
+        <button id="lbNext" class="icon-btn lb-nav" title="Siguiente (→)" data-i18n-title="lb_next" aria-label="Siguiente" data-i18n-aria="lb_next" hidden>›</button>
         <img id="lbImg" alt="" draggable="false" referrerpolicy="no-referrer" />
         <div id="lbErr" class="preview-err" hidden></div>
       </div>
@@ -255,16 +271,16 @@
       <div class="player-head">
         <div class="lb-title" id="vdTitle"></div>
         <div class="lb-tools">
-          <button id="vdPopout" class="icon-btn" title="Ventana flotante (pantalla completa real)" aria-label="Ventana flotante">⛶</button>
-          <button id="vdDownload" class="chip-btn" title="Descargar">↓</button>
-          <button id="vdOpen" class="chip-btn" title="Abrir en pestaña nueva">↗</button>
-          <button id="vdClose" class="icon-btn" title="Cerrar (Esc)">✕</button>
+          <button id="vdPopout" class="icon-btn" title="Ventana flotante (pantalla completa real)" data-i18n-title="vd_popout_title" aria-label="Ventana flotante" data-i18n-aria="vd_popout_aria">⛶</button>
+          <button id="vdDownload" class="chip-btn" title="Descargar" data-i18n-title="lb_download">↓</button>
+          <button id="vdOpen" class="chip-btn" title="Abrir en pestaña nueva" data-i18n-title="lb_open">↗</button>
+          <button id="vdClose" class="icon-btn" title="Cerrar (Esc)" data-i18n-title="lb_close">✕</button>
         </div>
       </div>
       <div class="player-stage">
-        <button id="vdPrev" class="icon-btn lb-nav" title="Anterior (←)" aria-label="Anterior" hidden>‹</button>
+        <button id="vdPrev" class="icon-btn lb-nav" title="Anterior (←)" data-i18n-title="lb_prev" aria-label="Anterior" data-i18n-aria="lb_prev" hidden>‹</button>
         <video id="vdEl" controls playsinline preload="metadata"></video>
-        <button id="vdNext" class="icon-btn lb-nav" title="Siguiente (→)" aria-label="Siguiente" hidden>›</button>
+        <button id="vdNext" class="icon-btn lb-nav" title="Siguiente (→)" data-i18n-title="lb_next" aria-label="Siguiente" data-i18n-aria="lb_next" hidden>›</button>
         <div id="vdEmbed" hidden></div>
         <div id="vdErr" class="preview-err" hidden></div>
       </div>
@@ -276,9 +292,9 @@
       <div class="player-head">
         <div class="lb-title" id="adTitle"></div>
         <div class="lb-tools">
-          <button id="adDownload" class="chip-btn" title="Descargar">↓</button>
-          <button id="adOpen" class="chip-btn" title="Abrir en pestaña nueva">↗</button>
-          <button id="adClose" class="icon-btn" title="Cerrar (Esc)">✕</button>
+          <button id="adDownload" class="chip-btn" title="Descargar" data-i18n-title="lb_download">↓</button>
+          <button id="adOpen" class="chip-btn" title="Abrir en pestaña nueva" data-i18n-title="lb_open">↗</button>
+          <button id="adClose" class="icon-btn" title="Cerrar (Esc)" data-i18n-title="lb_close">✕</button>
         </div>
       </div>
       <div class="player-stage audio">
@@ -294,61 +310,61 @@
       <div class="player-head">
         <div class="lb-title" id="pdfTitle"></div>
         <div class="lb-tools">
-          <button id="pdfDownload" class="chip-btn" title="Descargar">↓</button>
-          <button id="pdfOpen" class="chip-btn" title="Abrir en pestaña nueva">↗</button>
-          <button id="pdfClose" class="icon-btn" title="Cerrar (Esc)">✕</button>
+          <button id="pdfDownload" class="chip-btn" title="Descargar" data-i18n-title="lb_download">↓</button>
+          <button id="pdfOpen" class="chip-btn" title="Abrir en pestaña nueva" data-i18n-title="lb_open">↗</button>
+          <button id="pdfClose" class="icon-btn" title="Cerrar (Esc)" data-i18n-title="lb_close">✕</button>
         </div>
       </div>
       <div class="player-stage pdf">
-        <iframe id="pdfFrame" title="Vista previa del PDF"></iframe>
+        <iframe id="pdfFrame" title="Vista previa del PDF" data-i18n-title="pdf_title"></iframe>
         <div id="pdfErr" class="preview-err" hidden></div>
       </div>
     </dialog>
 
     <dialog id="procDialog" class="proc">
       <form method="dialog" class="proc-head">
-        <h2>Procesar con ffmpeg (nativo)</h2>
-        <button value="cancel" class="chip-btn mini-btn" title="Cerrar">✕</button>
+        <h2 data-i18n="proc_title">Procesar con ffmpeg (nativo)</h2>
+        <button value="cancel" class="chip-btn mini-btn" title="Cerrar" data-i18n-title="close_title">✕</button>
       </form>
       <div class="proc-body">
         <label class="proc-field">
-          <span>Archivo detectado en la página</span>
+          <span data-i18n="proc_source">Archivo detectado en la página</span>
           <select id="procSource"></select>
         </label>
         <label class="proc-field">
-          <span>Operación</span>
+          <span data-i18n="proc_op">Operación</span>
           <select id="procOp">
-            <option value="extract-mp3">Extraer audio (mp3, 192 kbps)</option>
-            <option value="remux-mp4">Remux a mp4 (sin recodificar)</option>
-            <option value="convert-webm">Convertir a webm</option>
-            <option value="compress">Comprimir (h264 + aac)</option>
-            <option value="resize-50">Reescalar vídeo al 50%</option>
-            <option value="img-jpg">Imagen → jpg</option>
-            <option value="img-webp">Imagen → webp</option>
+            <option value="extract-mp3" data-i18n="proc_opt_mp3">Extraer audio (mp3, 192 kbps)</option>
+            <option value="remux-mp4" data-i18n="proc_opt_remux">Remux a mp4 (sin recodificar)</option>
+            <option value="convert-webm" data-i18n="proc_opt_webm">Convertir a webm</option>
+            <option value="compress" data-i18n="proc_opt_compress">Comprimir (h264 + aac)</option>
+            <option value="resize-50" data-i18n="proc_opt_resize">Reescalar vídeo al 50%</option>
+            <option value="img-jpg" data-i18n="proc_opt_jpg">Imagen → jpg</option>
+            <option value="img-webp" data-i18n="proc_opt_webp">Imagen → webp</option>
           </select>
         </label>
         <label class="proc-field" id="procQualityField">
-          <span>Calidad (CRF: menor = mejor calidad/más peso)</span>
+          <span data-i18n="proc_quality_label">Calidad (CRF: menor = mejor calidad/más peso)</span>
           <select id="procQuality">
-            <option value="23">Alta (23)</option>
-            <option value="28" selected>Media (28)</option>
-            <option value="34">Baja (34)</option>
+            <option value="23" data-i18n="proc_q_high">Alta (23)</option>
+            <option value="28" selected data-i18n="proc_q_med">Media (28)</option>
+            <option value="34" data-i18n="proc_q_low">Baja (34)</option>
           </select>
         </label>
         <progress id="procBar" value="0" max="100"></progress>
-        <p id="procStatus" class="proc-status">El procesado ocurre en tu PC con el ffmpeg del host nativo (rápido, todos los codecs). El resultado se guarda en ~/Downloads/Operant/.</p>
-        <button id="procRun" class="chip-btn primary">Procesar</button>
+        <p id="procStatus" class="proc-status" data-i18n="proc_status">El procesado ocurre en tu PC con el ffmpeg del host nativo (rápido, todos los codecs). El resultado se guarda en ~/Downloads/Operant/.</p>
+        <button id="procRun" class="chip-btn primary" data-i18n="proc_run">Procesar</button>
       </div>
     </dialog>
 
     <dialog id="dlDialog" class="proc">
       <form method="dialog" class="proc-head">
-        <h2>Descargas</h2>
-        <button value="cancel" class="chip-btn mini-btn" title="Cerrar">✕</button>
+        <h2 data-i18n="dl_dialog_title">Descargas</h2>
+        <button value="cancel" class="chip-btn mini-btn" title="Cerrar" data-i18n-title="close_title">✕</button>
       </form>
       <div class="proc-body">
         <label class="proc-field">
-          <span>Descargas simultáneas (cola):</span>
+          <span data-i18n="dl_concurrency">Descargas simultáneas (cola):</span>
           <input id="dlConcurrency" type="number" min="1" max="8" value="3" />
         </label>
         <progress id="dlTotalBar" value="0" max="100"></progress>
@@ -359,8 +375,8 @@
 
     <dialog id="toolsDialog" class="proc">
       <form method="dialog" class="proc-head">
-        <h2>Herramientas (yt-dlp / ffmpeg)</h2>
-        <button value="cancel" class="chip-btn mini-btn" title="Cerrar">✕</button>
+        <h2 data-i18n="tools_title">Herramientas (yt-dlp / ffmpeg)</h2>
+        <button value="cancel" class="chip-btn mini-btn" title="Cerrar" data-i18n-title="close_title">✕</button>
       </form>
       <div class="proc-body">
         <div id="companionBanner" class="companion-banner">
@@ -369,18 +385,18 @@
           </div>
           <div class="companion-status-info">
             <strong id="companionStatusTitle">Operant Companion</strong>
-            <p id="companionStatusDesc">Comprobando estado del host nativo…</p>
+            <p id="companionStatusDesc" data-i18n="companion_desc_init">Comprobando estado del host nativo…</p>
           </div>
-          <button id="btnReconnectHost" class="chip-btn mini" type="button" title="Recomprobar conexión" hidden>Reconectar</button>
+          <button id="btnReconnectHost" class="chip-btn mini" type="button" title="Recomprobar conexión" data-i18n-title="btn_reconnect_title" hidden data-i18n="btn_reconnect">Reconectar</button>
         </div>
         <div class="tool-row" id="tool-yt-dlp">
           <div class="tool-head">
             <span class="tool-name">yt-dlp</span>
-            <span class="tool-state" id="state-yt-dlp">comprobando…</span>
+            <span class="tool-state" id="state-yt-dlp" data-i18n="tool_checking">comprobando…</span>
           </div>
           <div class="tool-actions">
-            <button class="chip-btn primary tool-btn" id="btn-yt-dlp" hidden>Instalar</button>
-            <button class="chip-btn tool-btn btn-danger-soft" id="btn-uninstall-yt-dlp" hidden title="Desinstalar herramienta de ~/Operant/bin/">Desinstalar</button>
+            <button class="chip-btn primary tool-btn" id="btn-yt-dlp" hidden data-i18n="btn_install">Instalar</button>
+            <button class="chip-btn tool-btn btn-danger-soft" id="btn-uninstall-yt-dlp" hidden title="Desinstalar herramienta de ~/Operant/bin/" data-i18n-title="btn_uninstall_title" data-i18n="btn_uninstall">Desinstalar</button>
             <span class="tool-note" id="note-yt-dlp"></span>
           </div>
           <progress class="tool-bar" id="bar-yt-dlp" value="0" max="100" hidden></progress>
@@ -389,11 +405,11 @@
         <div class="tool-row" id="tool-ffmpeg">
           <div class="tool-head">
             <span class="tool-name">ffmpeg</span>
-            <span class="tool-state" id="state-ffmpeg">comprobando…</span>
+            <span class="tool-state" id="state-ffmpeg" data-i18n="tool_checking">comprobando…</span>
           </div>
           <div class="tool-actions">
-            <button class="chip-btn primary tool-btn" id="btn-ffmpeg" hidden>Instalar</button>
-            <button class="chip-btn tool-btn btn-danger-soft" id="btn-uninstall-ffmpeg" hidden title="Desinstalar herramienta de ~/Operant/bin/">Desinstalar</button>
+            <button class="chip-btn primary tool-btn" id="btn-ffmpeg" hidden data-i18n="btn_install">Instalar</button>
+            <button class="chip-btn tool-btn btn-danger-soft" id="btn-uninstall-ffmpeg" hidden title="Desinstalar herramienta de ~/Operant/bin/" data-i18n-title="btn_uninstall_title" data-i18n="btn_uninstall">Desinstalar</button>
             <span class="tool-note" id="note-ffmpeg"></span>
           </div>
           <progress class="tool-bar" id="bar-ffmpeg" value="0" max="100" hidden></progress>
@@ -408,25 +424,25 @@
 
     <dialog id="qualityDialog" class="proc">
       <form method="dialog" class="proc-head">
-        <h2>Calidades disponibles (yt-dlp -F)</h2>
-        <button value="cancel" class="chip-btn mini-btn" title="Cerrar">✕</button>
+        <h2 data-i18n="quality_title">Calidades disponibles (yt-dlp -F)</h2>
+        <button value="cancel" class="chip-btn mini-btn" title="Cerrar" data-i18n-title="close_title">✕</button>
       </form>
       <div class="proc-body">
         <div id="qualityList" class="fmt-list"></div>
         <p id="qualityStatus" class="proc-status"></p>
-        <button id="qualityRun" class="chip-btn primary">Descargar</button>
+        <button id="qualityRun" class="chip-btn primary" data-i18n="quality_run">Descargar</button>
       </div>
     </dialog>
 
     <dialog id="historyDialog" class="proc">
       <form method="dialog" class="proc-head">
-        <h2>Historial de descargas</h2>
-        <button value="cancel" class="chip-btn mini-btn" title="Cerrar">✕</button>
+        <h2 data-i18n="history_title">Historial de descargas</h2>
+        <button value="cancel" class="chip-btn mini-btn" title="Cerrar" data-i18n-title="close_title">✕</button>
       </form>
       <div class="proc-body">
-        <input id="historySearch" type="search" placeholder="Buscar por nombre, URL o página…" autocomplete="off" />
+        <input id="historySearch" type="search" placeholder="Buscar por nombre, URL o página…" data-i18n-ph="history_search_ph" autocomplete="off" />
         <div id="historyList" class="hist-list"></div>
-        <button id="btnHistoryExport" class="chip-btn">Exportar historial (.json)</button>
+        <button id="btnHistoryExport" class="chip-btn" data-i18n="btn_history_export">Exportar historial (.json)</button>
       </div>
     </dialog>
 
@@ -435,6 +451,8 @@
     <script src="../vendor/dash.all.min.js"></script>
     <script src="../shared/icons.js"></script>
     <script src="../shared/dl-indicator.js"></script>
+    <script src="../shared/i18n.js"></script>
+    <script src="../shared/fs-target.js"></script>
     <script type="module" src="panel.js"></script>
   </body>
 </html>
