@@ -2,11 +2,23 @@ use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
-use std::process::Stdio;
+use std::time::Duration;
 
-use crate::proc::{describe_failure, run_capture_streaming};
+use crate::proc::{describe_failure, run_capture_both_timeout, run_capture_streaming_timeout};
 use crate::protocol::MessageSender;
-use crate::tools::{create_no_window_cmd, detect, download_file_with_progress, output_dir};
+use crate::tools::{
+    create_no_window_cmd, detect, download_file_with_progress, output_dir, sanitize_filename,
+    validate_http_url, MEDIA_MAX_BYTES,
+};
+
+/// Plazo de `ffprobe` (probe_duration).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Plazo de último recurso de un procesado ffmpeg completo.
+const MEDIA_OP_TIMEOUT: Duration = Duration::from_secs(3600);
+/// Techo por segmento DASH descargado (los segmentos reales son pequeños).
+const SEGMENT_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Tope de segmentos aceptados por lista.
+const MAX_SEGMENTS: usize = 10000;
 
 pub fn looks_like_real_media(path: &Path) -> bool {
     let meta = match fs::metadata(path) {
@@ -69,10 +81,15 @@ pub fn segment_list(options: &Value, key: &str) -> Vec<String> {
         if trimmed.is_empty() {
             continue;
         }
-        if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        // Misma política que el resto del host: http(s) y nada de
+        // privadas/loopback/metadatos salvo OPERANT_ALLOW_PRIVATE=1.
+        if validate_http_url(trimmed).is_err() {
             continue;
         }
         out.push(trimmed.to_string());
+        if out.len() >= MAX_SEGMENTS {
+            break;
+        }
     }
     out
 }
@@ -109,7 +126,7 @@ pub fn concat_segments(
         let n = index;
         let count = total;
 
-        let result = download_file_with_progress(url, &part, move |p| {
+        let result = download_file_with_progress(url, &part, SEGMENT_MAX_BYTES, move |p| {
             // Progreso repartido dentro del span de este track.
             let within = ((n as f64) + (p as f64 / 100.0)) / (count as f64);
             let pct = (base as f64 + span as f64 * within).min(99.0) as u32;
@@ -194,17 +211,20 @@ pub fn probe_duration(ffmpeg_path: &Path, src: &str) -> Option<f64> {
         "format=duration",
         "-of",
         "csv=p=0",
-        src,
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    ]);
+    // Si la fuente es una URL remota, ffprobe solo puede hablar http(s): la
+    // whitelist va como opción de entrada, antes de la fuente. Con ficheros
+    // locales no se añade (restringiría el protocolo `file`).
+    if src.starts_with("http://") || src.starts_with("https://") {
+        cmd.args(["-protocol_whitelist", "http,https,tcp,tls"]);
+    }
+    cmd.arg(src);
 
-    let output = cmd.output().ok()?;
-    if !output.status.success() {
+    let (status, stdout, _stderr) = run_capture_both_timeout(&mut cmd, Some(PROBE_TIMEOUT)).ok()?;
+    if !status.success() {
         return None;
     }
-    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let raw = stdout.trim().to_string();
     raw.parse::<f64>().ok()
 }
 
@@ -249,6 +269,12 @@ pub fn run_ffmpeg_op(url: &str, op: &str, options: Value, sender: MessageSender)
         if !custom.is_empty() {
             base_name = custom;
         }
+    }
+    // El nombre de salida se construye desde una URL o un `filename` del
+    // cliente: se sanea SIEMPRE antes de tocar disco.
+    base_name = sanitize_filename(&base_name);
+    if base_name.is_empty() {
+        base_name = "media".to_string();
     }
 
     let temp_dir = tempfile::Builder::new().prefix("operant-ffmpeg-").tempdir();
@@ -310,7 +336,7 @@ pub fn run_ffmpeg_op(url: &str, op: &str, options: Value, sender: MessageSender)
             concat_segments(&video_segments, &src_v, "video", 0, 45, &sender)
         } else {
             let s = sender.clone();
-            download_file_with_progress(video_url, &src_v, move |p| {
+            download_file_with_progress(video_url, &src_v, MEDIA_MAX_BYTES, move |p| {
                 let _ = s.send(
                     &json!({ "type": "ffmpeg-progress", "phase": "download", "progress": p / 2 }),
                 );
@@ -324,7 +350,7 @@ pub fn run_ffmpeg_op(url: &str, op: &str, options: Value, sender: MessageSender)
                 if !audio_segments.is_empty() {
                     concat_segments(&audio_segments, &src_a, "audio", 45, 50, &sender)
                 } else {
-                    download_file_with_progress(audio_url, &src_a, move |p| {
+                    download_file_with_progress(audio_url, &src_a, MEDIA_MAX_BYTES, move |p| {
                         let _ = s.send(&json!({ "type": "ffmpeg-progress", "phase": "download", "progress": 50 + p / 2 }));
                     })
                     .map(|_| 1u64)
@@ -388,11 +414,21 @@ pub fn run_ffmpeg_op(url: &str, op: &str, options: Value, sender: MessageSender)
         ]);
     } else if op == "hls-dash" {
         out_ext = "mp4";
+        // ffmpeg leerá la(s) URL directamente: misma política de esquemas que
+        // el resto del host, y whitelist de protocolos antes de cada `-i` de
+        // red para que un manifiesto no pueda redirigir a file://, etc.
+        if let Err(e) = validate_http_url(url) {
+            let _ = sender.send(&json!({
+                "type": "ffmpeg-error",
+                "message": format!("URL no permitida: {}", e)
+            }));
+            return;
+        }
         let _ =
             sender.send(&json!({ "type": "ffmpeg-progress", "phase": "process", "progress": 0 }));
         duration = probe_duration(&ffmpeg.path, url);
         size_before = 0;
-        cmd.args(["-i", url]);
+        cmd.args(["-protocol_whitelist", "http,https,tcp,tls", "-i", url]);
         // Masters HLS con audio SEPARADO (X/Twitter, YouTube Live): la
         // variante es solo vídeo y el audio viaja en un playlist propio
         // (#EXT-X-MEDIA). Con audioUrl se muxean ambas entradas (-c copy,
@@ -402,7 +438,14 @@ pub fn run_ffmpeg_op(url: &str, op: &str, options: Value, sender: MessageSender)
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty());
         if let Some(a) = audio_url {
-            cmd.args(["-i", a]);
+            if let Err(e) = validate_http_url(a) {
+                let _ = sender.send(&json!({
+                    "type": "ffmpeg-error",
+                    "message": format!("URL de audio no permitida: {}", e)
+                }));
+                return;
+            }
+            cmd.args(["-protocol_whitelist", "http,https,tcp,tls", "-i", a]);
             // Igual que en dash-merge: con dos entradas la selección
             // automática puede quedarse con la pista equivocada.
             cmd.args(["-map", "0:v:0", "-map", "1:a:0"]);
@@ -427,7 +470,7 @@ pub fn run_ffmpeg_op(url: &str, op: &str, options: Value, sender: MessageSender)
             sender.send(&json!({ "type": "ffmpeg-progress", "phase": "download", "progress": 0 }));
 
         let s_clone = sender.clone();
-        if let Err(e) = download_file_with_progress(url, &src_input, move |p| {
+        if let Err(e) = download_file_with_progress(url, &src_input, MEDIA_MAX_BYTES, move |p| {
             let _ = s_clone
                 .send(&json!({ "type": "ffmpeg-progress", "phase": "download", "progress": p }));
         }) {
@@ -505,31 +548,32 @@ pub fn run_ffmpeg_op(url: &str, op: &str, options: Value, sender: MessageSender)
     ]);
 
     let progress_duration = duration;
-    let (status, stderr_tail) = match run_capture_streaming(&mut cmd, |line| {
-        if let Some(rest) = line.strip_prefix("out_time_us=") {
-            if let Ok(us) = rest.trim().parse::<f64>() {
-                if let Some(dur) = progress_duration {
-                    if dur > 0.0 {
-                        let pct = ((us / 1_000_000.0) / dur * 100.0).clamp(0.0, 99.0) as u32;
-                        let _ = sender.send(&json!({
-                            "type": "ffmpeg-progress",
-                            "phase": "process",
-                            "progress": pct
-                        }));
+    let (status, stderr_tail) =
+        match run_capture_streaming_timeout(&mut cmd, Some(MEDIA_OP_TIMEOUT), |line| {
+            if let Some(rest) = line.strip_prefix("out_time_us=") {
+                if let Ok(us) = rest.trim().parse::<f64>() {
+                    if let Some(dur) = progress_duration {
+                        if dur > 0.0 {
+                            let pct = ((us / 1_000_000.0) / dur * 100.0).clamp(0.0, 99.0) as u32;
+                            let _ = sender.send(&json!({
+                                "type": "ffmpeg-progress",
+                                "phase": "process",
+                                "progress": pct
+                            }));
+                        }
                     }
                 }
             }
-        }
-    }) {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = sender.send(&json!({
-                "type": "ffmpeg-error",
-                "message": format!("Error ejecutando ffmpeg: {}", e)
-            }));
-            return;
-        }
-    };
+        }) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = sender.send(&json!({
+                    "type": "ffmpeg-error",
+                    "message": format!("Error ejecutando ffmpeg: {}", e)
+                }));
+                return;
+            }
+        };
 
     if status.success() {
         let size_after = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);

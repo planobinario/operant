@@ -1,4 +1,5 @@
-// src/proc.rs — Ejecución de subprocesos sin deadlocks y con diagnóstico.
+// src/proc.rs — Ejecución de subprocesos sin deadlocks, con diagnóstico y
+// con TIMEOUT (deadline + kill).
 //
 // EL DEFECTO QUE ESTE MÓDULO ARREGLA
 // ----------------------------------
@@ -22,8 +23,9 @@
 //
 // LA SOLUCIÓN
 // -----------
-// Drenar stderr en un hilo dedicado mientras el hilo principal lee stdout. Se
-// conservan las dos propiedades que se necesitan:
+// Drenar stderr en un hilo dedicado mientras stdout se lee (y se procesa línea
+// a línea) en otro hilo que entrega por un canal. Se conservan las dos
+// propiedades que se necesitan:
 //
 //   · stdout queda limpio para el progreso (`-progress pipe:1` va por stdout),
 //     así que las líneas `out_time_us=` se siguen parseando igual.
@@ -31,13 +33,26 @@
 //     N bytes para incluirla en el mensaje de error. Antes el error solo decía
 //     "ffmpeg terminó con error (código 1)", que es inaccionable; ahora dice
 //     exactamente por qué.
+//
+// TIMEOUTS
+// --------
+// Ningún hijo puede vivir para siempre: todas las ejecuciones reciben un
+// deadline. El hilo principal hace polling con `try_wait()` cada ~50 ms (y tras
+// cada línea de stdout en el modo streaming); si vence el plazo, llama a
+// `child.kill()` y espera la salida. El timeout queda anotado en el tail de
+// stderr para que el mensaje de error lo diga. Con std solo se mata al hijo
+// directo (sin grupo de procesos ni Job Objects): es el suelo garantizado.
 
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::io::{self, BufRead, BufReader, Read};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Bytes de stderr que se conservan para el diagnóstico final.
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
+
+/// Intervalo de polling del deadline mientras el hijo corre.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Ventana deslizante de los últimos bytes escritos en stderr.
 ///
@@ -82,27 +97,49 @@ impl StderrTail {
     }
 }
 
-/// Ejecuta `cmd` drenando AMBOS pipes. Invoca `on_stdout_line` por cada línea
-/// de stdout (en el hilo actual) y consume stderr en un hilo aparte.
-///
-/// Devuelve el estado de salida y el tail de stderr. No puede colgarse por
-/// culpa de la cantidad de salida del hijo.
-pub fn run_capture_streaming<F>(
-    cmd: &mut Command,
-    mut on_stdout_line: F,
-) -> std::io::Result<(ExitStatus, String)>
-where
-    F: FnMut(&str),
-{
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+fn lock_tail(tail: &Arc<Mutex<StderrTail>>) -> std::sync::MutexGuard<'_, StderrTail> {
+    tail.lock().unwrap_or_else(|e| e.into_inner())
+}
 
-    let mut child = cmd.spawn()?;
+/// Un paso de polling: si el hijo terminó, su estado; si venció el deadline,
+/// lo mata y devuelve el estado resultante; si no, `None`.
+fn poll_once(
+    child: &mut Child,
+    deadline: Option<Instant>,
+    timed_out: &mut bool,
+) -> io::Result<Option<ExitStatus>> {
+    if let Some(status) = child.try_wait()? {
+        return Ok(Some(status));
+    }
+    if let Some(dl) = deadline {
+        if Instant::now() >= dl {
+            *timed_out = true;
+            let _ = child.kill();
+            return child.wait().map(Some);
+        }
+    }
+    Ok(None)
+}
 
-    // --- stderr: hilo dedicado, nunca bloquea al hijo ---
+/// Espera al hijo pollando cada ~50 ms hasta que salga o venza el deadline.
+fn reap_with_deadline(
+    child: &mut Child,
+    deadline: Option<Instant>,
+    timed_out: &mut bool,
+) -> io::Result<ExitStatus> {
+    loop {
+        if let Some(status) = poll_once(child, deadline, timed_out)? {
+            return Ok(status);
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn spawn_stderr_thread(
+    child: &mut Child,
+) -> (Arc<Mutex<StderrTail>>, Option<std::thread::JoinHandle<()>>) {
     let tail = Arc::new(Mutex::new(StderrTail::new()));
-    let stderr_thread = child.stderr.take().map(|mut err| {
+    let handle = child.stderr.take().map(|mut err| {
         let sink = Arc::clone(&tail);
         std::thread::spawn(move || {
             // Lectura por bloques (no por líneas) a propósito: el tail son
@@ -117,79 +154,141 @@ where
                             guard.push(&buf[..n]);
                         }
                     }
-                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
             }
         })
     });
-
-    // --- stdout: hilo actual, donde vive el progreso ---
-    if let Some(out) = child.stdout.take() {
-        let reader = BufReader::new(out);
-        for line in reader.lines() {
-            match line {
-                Ok(l) => on_stdout_line(&l),
-                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
-        }
-    }
-
-    // Se espera con stdout ya liberado: si el hijo ainda escribe, el hilo de
-    // stderr sigue consumirlo y no se bloquea.
-    let status = child.wait()?;
-
-    // El hilo de stderr termina solo cuando el hijo cierra el pipe. Se espera
-    // para no dejar un hilo huérfano accessing al tail.
-    if let Some(handle) = stderr_thread {
-        let _ = handle.join();
-    }
-
-    let tail_text = tail.lock().map(|t| t.text()).unwrap_or_default();
-    Ok((status, tail_text))
+    (tail, handle)
 }
 
-/// Ejecuta capturando ambas salidas sin procesar líneas. Para comandos cortos
-/// (probe, listado de formatos) donde el progreso no importa.
-pub fn run_capture_both(cmd: &mut Command) -> std::io::Result<(ExitStatus, String, String)> {
+/// Ejecuta `cmd` drenando AMBOS pipes con un deadline opcional. Invoca
+/// `on_stdout_line` por cada línea de stdout. Si vence el plazo, mata al hijo
+/// y lo anota en el tail de stderr devuelto.
+///
+/// Devuelve el estado de salida y el tail de stderr. No puede colgarse ni por
+/// culpa de la cantidad de salida del hijo ni porque el hijo no termine.
+pub fn run_capture_streaming_timeout<F>(
+    cmd: &mut Command,
+    timeout: Option<Duration>,
+    mut on_stdout_line: F,
+) -> io::Result<(ExitStatus, String)>
+where
+    F: FnMut(&str),
+{
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    let deadline = timeout.map(|t| Instant::now() + t);
     let mut child = cmd.spawn()?;
-    let tail = Arc::new(Mutex::new(StderrTail::new()));
 
-    let stderr_thread = child.stderr.take().map(|mut err| {
-        let sink = Arc::clone(&tail);
+    let (tail, stderr_thread) = spawn_stderr_thread(&mut child);
+
+    // --- stdout: hilo lector -> canal ---
+    // Leer stdout en el hilo principal impediría pollar `try_wait`: un hijo
+    // mudo nos bloquearía en `lines()` para siempre aunque haya deadline.
+    let (tx, rx) = mpsc::channel::<String>();
+    let stdout_thread = child.stdout.take().map(|out| {
         std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
-            loop {
-                match err.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if let Ok(mut guard) = sink.lock() {
-                            guard.push(&buf[..n]);
+            let reader = BufReader::new(out);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) => {
+                        if tx.send(l).is_err() {
+                            break;
                         }
                     }
-                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
             }
         })
     });
 
-    let mut stdout_buf = Vec::new();
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_end(&mut stdout_buf);
+    let mut timed_out = false;
+    let mut status: Option<ExitStatus> = None;
+    loop {
+        // Poll en cada vuelta (también tras cada línea): si el hijo produce
+        // salida sin parar, el deadline no puede quedar sin comprobar.
+        if let Some(s) = poll_once(&mut child, deadline, &mut timed_out)? {
+            status = Some(s);
+            break;
+        }
+        match rx.recv_timeout(POLL_INTERVAL) {
+            Ok(line) => on_stdout_line(&line),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
 
-    let status = child.wait()?;
+    let status = match status {
+        Some(s) => s,
+        None => reap_with_deadline(&mut child, deadline, &mut timed_out)?,
+    };
+
+    if let Some(handle) = stdout_thread {
+        let _ = handle.join();
+    }
     if let Some(handle) = stderr_thread {
         let _ = handle.join();
     }
 
-    let stderr_text = tail.lock().map(|t| t.text()).unwrap_or_default();
+    if timed_out {
+        let note = format!(
+            "[timeout: proceso terminado tras {:?} sin responder]",
+            timeout.unwrap_or_default()
+        );
+        lock_tail(&tail).push(note.as_bytes());
+    }
+    let tail_text = lock_tail(&tail).text();
+    Ok((status, tail_text))
+}
+
+/// Ejecuta capturando ambas salidas sin procesar líneas, con deadline
+/// opcional. Para comandos cortos (probe, listado de formatos) donde el
+/// progreso no importa.
+pub fn run_capture_both_timeout(
+    cmd: &mut Command,
+    timeout: Option<Duration>,
+) -> io::Result<(ExitStatus, String, String)> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let mut child = cmd.spawn()?;
+
+    let (tail, stderr_thread) = spawn_stderr_thread(&mut child);
+
+    let stdout_thread = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let mut timed_out = false;
+    let status = reap_with_deadline(&mut child, deadline, &mut timed_out)?;
+
+    let stdout_buf = match stdout_thread {
+        Some(handle) => handle.join().unwrap_or_default(),
+        None => Vec::new(),
+    };
+    if let Some(handle) = stderr_thread {
+        let _ = handle.join();
+    }
+
+    if timed_out {
+        let note = format!(
+            "[timeout: proceso terminado tras {:?} sin responder]",
+            timeout.unwrap_or_default()
+        );
+        lock_tail(&tail).push(note.as_bytes());
+    }
+    let stderr_text = lock_tail(&tail).text();
     Ok((
         status,
         String::from_utf8_lossy(&stdout_buf).to_string(),
@@ -288,12 +387,13 @@ mod tests {
         cmd.arg("/C")
             .arg("for /L %i in (1,1,20000) do @echo linea de log bastante larga para llenar el pipe 0123456789 1>&2 & echo out_ok");
         let mut saw_stdout = false;
-        let (status, tail) = run_capture_streaming(&mut cmd, |line| {
-            if line.contains("out_ok") {
-                saw_stdout = true;
-            }
-        })
-        .expect("spawn");
+        let (status, tail) =
+            run_capture_streaming_timeout(&mut cmd, Some(Duration::from_secs(60)), |line| {
+                if line.contains("out_ok") {
+                    saw_stdout = true;
+                }
+            })
+            .expect("spawn");
         assert!(status.success(), "el hijo debe completar con éxito");
         assert!(saw_stdout, "stdout debe leerse completo");
         assert!(!tail.is_empty(), "stderr debe capturarse");
@@ -309,12 +409,13 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg("i=0; while [ $i -lt 20000 ]; do echo 'linea de log bastante larga para llenar el pipe 0123456789' >&2; i=$((i+1)); done; echo out_ok");
         let mut saw_stdout = false;
-        let (status, tail) = run_capture_streaming(&mut cmd, |line| {
-            if line.contains("out_ok") {
-                saw_stdout = true;
-            }
-        })
-        .expect("spawn");
+        let (status, tail) =
+            run_capture_streaming_timeout(&mut cmd, Some(Duration::from_secs(60)), |line| {
+                if line.contains("out_ok") {
+                    saw_stdout = true;
+                }
+            })
+            .expect("spawn");
         assert!(status.success(), "el hijo debe completar con éxito");
         assert!(saw_stdout, "stdout debe leerse completo");
         assert!(!tail.is_empty(), "stderr debe capturarse");
@@ -330,7 +431,8 @@ mod tests {
         let mut cmd = Command::new("cmd");
         cmd.arg("/C")
             .arg("echo SALIDA & echo ERROR 1>&2 & exit /B 3");
-        let (status, stdout, stderr) = run_capture_both(&mut cmd).expect("spawn");
+        let (status, stdout, stderr) =
+            run_capture_both_timeout(&mut cmd, Some(Duration::from_secs(60))).expect("spawn");
         assert_eq!(status.code(), Some(3));
         assert!(stdout.contains("SALIDA"), "{}", stdout);
         assert!(stderr.contains("ERROR"), "{}", stderr);
@@ -341,10 +443,47 @@ mod tests {
     fn run_capture_both_devuelve_ambas_salidas() {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg("echo SALIDA; echo ERROR >&2; exit 3");
-        let (status, stdout, stderr) = run_capture_both(&mut cmd).expect("spawn");
+        let (status, stdout, stderr) =
+            run_capture_both_timeout(&mut cmd, Some(Duration::from_secs(60))).expect("spawn");
         assert_eq!(status.code(), Some(3));
         assert!(stdout.contains("SALIDA"));
         assert!(stderr.contains("ERROR"));
+    }
+
+    /// Un hijo que nunca termina debe ser matado al vencer el deadline, no
+    /// esperado para siempre. El test tarda ~200 ms, no los 30 s del `sleep`.
+    #[cfg(not(windows))]
+    #[test]
+    fn timeout_mata_al_hijo_colgado() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("echo antes; sleep 30");
+        let started = Instant::now();
+        let (status, tail) =
+            run_capture_streaming_timeout(&mut cmd, Some(Duration::from_millis(250)), |_line| {})
+                .expect("spawn");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "debe matar, no esperar"
+        );
+        assert!(!status.success(), "un hijo matado por timeout no es éxito");
+        assert!(
+            tail.contains("timeout"),
+            "el tail debe anotar el timeout: {}",
+            tail
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn timeout_en_capture_both_tambien_mata() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("sleep 30");
+        let started = Instant::now();
+        let (status, _stdout, stderr) =
+            run_capture_both_timeout(&mut cmd, Some(Duration::from_millis(250))).expect("spawn");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(!status.success());
+        assert!(stderr.contains("timeout"), "{}", stderr);
     }
 
     #[cfg(not(windows))]

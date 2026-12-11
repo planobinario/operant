@@ -1,4 +1,4 @@
-use serde::{de::DeserializeOwned, Serialize};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
@@ -21,6 +21,14 @@ use std::sync::{Arc, Mutex};
 pub const PROTOCOL_V1: u8 = 1;
 pub const PROTOCOL_V2: u8 = 2;
 pub const PROTOCOLS: [u8; 2] = [PROTOCOL_V1, PROTOCOL_V2];
+
+/// Longitud máxima (en caracteres) de un `id` v2 entrante.
+pub const MAX_ID_CHARS: usize = 256;
+/// Tamaño máximo de una trama entrante: 10 MiB.
+pub const MAX_FRAME_BYTES: usize = 10 * 1024 * 1024;
+/// Tope de drenado ante una trama oversize: 64 MiB. Si la trama lo supera, el
+/// host sale (no puede fiarse del alineamiento del stream).
+pub const MAX_DRAIN_BYTES: usize = 64 * 1024 * 1024;
 
 /// Contexto de respuesta heredado de una petición.
 ///
@@ -92,12 +100,17 @@ impl Incoming {
             .unwrap_or_default()
             .to_string();
         let payload = obj.get("payload").cloned().unwrap_or_else(|| json!({}));
+        // Tope del `id`: un id absurdamente largo se descarta (la petición se
+        // sigue atendiendo sin correlación) en vez de propagarse a todas las
+        // respuestas del job.
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| s.chars().count() <= MAX_ID_CHARS)
+            .map(|s| s.to_string());
         Incoming {
             version,
-            id: obj
-                .get("id")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string()),
+            id,
             kind,
             payload,
         }
@@ -171,7 +184,7 @@ impl MessageSender {
         let payload = serde_json::to_vec(&value)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let len = payload.len() as u32;
-        let mut out = self.stdout.lock().unwrap();
+        let mut out = self.stdout.lock().unwrap_or_else(|e| e.into_inner());
         out.write_all(&len.to_le_bytes())?;
         out.write_all(&payload)?;
         out.flush()?;
@@ -213,25 +226,79 @@ impl Default for MessageSender {
     }
 }
 
-pub fn read_message<T: DeserializeOwned>() -> io::Result<Option<T>> {
+/// Resultado de leer UNA trama del stream. Distingue el fin limpio (EOF del
+/// navegador) de una trama mala pero recuperable: antes, un JSON inválido o
+/// una trama oversize hacían `Ok(None)` y el host salía entero por un solo
+/// mensaje corrupto, matando todas las descargas en curso.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FrameOutcome {
+    /// Trama válida dentro del tope de tamaño.
+    Message(Value),
+    /// Fin del stream (el navegador cerró el pipe).
+    Eof,
+    /// JSON inválido (o trama vacía) dentro del tope de tamaño: el llamador
+    /// responde con una trama de error y SIGUE el bucle.
+    BadJson(String),
+    /// Trama > 10 MiB pero ≤ 64 MiB: cuerpo drenado/descartado, stream alineado
+    /// de nuevo. El llamador responde con error y SIGUE.
+    Oversize,
+    /// Trama > 64 MiB (tope de drenado): no se puede confiar en el stream;
+    /// el llamador responde con error y sale.
+    FatalOversize,
+}
+
+/// Lee una trama Native Messaging (`uint32` LE + JSON) de `reader`.
+///
+/// - EOF limpio al leer la cabecera (o a mitad de cuerpo) → [`FrameOutcome::Eof`].
+/// - JSON inválido dentro del tope → [`FrameOutcome::BadJson`].
+/// - Longitud > 10 MiB y ≤ 64 MiB → drena el cuerpo y devuelve
+///   [`FrameOutcome::Oversize`] con el stream listo para la siguiente trama.
+/// - Longitud > 64 MiB → [`FrameOutcome::FatalOversize`] sin drenar.
+pub fn read_frame<R: Read>(reader: &mut R) -> io::Result<FrameOutcome> {
     let mut len_buf = [0u8; 4];
-    let mut stdin = io::stdin().lock();
-    match stdin.read_exact(&mut len_buf) {
+    match reader.read_exact(&mut len_buf) {
         Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(FrameOutcome::Eof),
         Err(e) => return Err(e),
     }
     let length = u32::from_le_bytes(len_buf) as usize;
-    if length == 0 || length > 10 * 1024 * 1024 {
-        return Ok(None);
+
+    if length > MAX_DRAIN_BYTES {
+        return Ok(FrameOutcome::FatalOversize);
     }
+    if length > MAX_FRAME_BYTES {
+        // Drenar el cuerpo entero para realinear el stream.
+        let mut remaining = length;
+        let mut scratch = [0u8; 16 * 1024];
+        while remaining > 0 {
+            let want = remaining.min(scratch.len());
+            match reader.read_exact(&mut scratch[..want]) {
+                Ok(()) => remaining -= want,
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Ok(FrameOutcome::FatalOversize)
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        return Ok(FrameOutcome::Oversize);
+    }
+    if length == 0 {
+        return Ok(FrameOutcome::BadJson(
+            "trama vacía (longitud 0)".to_string(),
+        ));
+    }
+
     let mut buf = vec![0u8; length];
-    stdin.read_exact(&mut buf)?;
-    match serde_json::from_slice(&buf) {
-        Ok(val) => Ok(Some(val)),
+    match reader.read_exact(&mut buf) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(FrameOutcome::Eof),
+        Err(e) => return Err(e),
+    }
+    match serde_json::from_slice::<Value>(&buf) {
+        Ok(val) => Ok(FrameOutcome::Message(val)),
         Err(err) => {
             eprintln!("[protocol] JSON decode error: {}", err);
-            Ok(None)
+            Ok(FrameOutcome::BadJson(err.to_string()))
         }
     }
 }
@@ -438,5 +505,85 @@ mod tests {
         assert_eq!(r.arg_string("url"), "");
         assert!(r.arg("url").is_none());
         assert_eq!(r.arg_value("options"), json!({}));
+    }
+
+    // --- framing: EOF vs trama mala vs oversize ---
+
+    fn frame_bytes(payload: &[u8]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(4 + payload.len());
+        v.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        v.extend_from_slice(payload);
+        v
+    }
+
+    #[test]
+    fn json_malo_no_mata_el_stream() {
+        // Regresión: antes un JSON inválido devolvía None y el host salía.
+        // Ahora es BadJson y la siguiente trama (un ping) se lee bien.
+        let mut data = frame_bytes(b"{esto no es json");
+        data.extend_from_slice(&frame_bytes(br#"{"type":"ping"}"#));
+        let mut cur = io::Cursor::new(data);
+        assert!(matches!(read_frame(&mut cur), Ok(FrameOutcome::BadJson(_))));
+        match read_frame(&mut cur) {
+            Ok(FrameOutcome::Message(v)) => {
+                assert_eq!(Incoming::parse(&v).kind, "ping");
+            }
+            other => panic!("se esperaba el ping tras la trama mala: {:?}", other),
+        }
+        // Y después, EOF limpio.
+        assert_eq!(read_frame(&mut cur).unwrap(), FrameOutcome::Eof);
+    }
+
+    #[test]
+    fn oversize_se_drena_y_el_stream_sigue() {
+        let mut data = Vec::new();
+        let big = MAX_FRAME_BYTES + 1;
+        data.extend_from_slice(&(big as u32).to_le_bytes());
+        data.extend(std::iter::repeat_n(b'x', big));
+        data.extend_from_slice(&frame_bytes(br#"{"type":"ping"}"#));
+        let mut cur = io::Cursor::new(data);
+        assert_eq!(read_frame(&mut cur).unwrap(), FrameOutcome::Oversize);
+        match read_frame(&mut cur) {
+            Ok(FrameOutcome::Message(v)) => {
+                assert_eq!(Incoming::parse(&v).kind, "ping");
+            }
+            other => panic!("tras drenar debe llegar el ping: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn oversize_sobre_el_tope_de_drenado_es_fatal() {
+        // Cabecera con longitud > 64 MiB: ni se intenta drenar.
+        let mut data = Vec::new();
+        data.extend_from_slice(&((MAX_DRAIN_BYTES as u32) + 1).to_le_bytes());
+        let mut cur = io::Cursor::new(data);
+        assert_eq!(read_frame(&mut cur).unwrap(), FrameOutcome::FatalOversize);
+    }
+
+    #[test]
+    fn eof_y_trama_vacia() {
+        let mut empty = io::Cursor::new(Vec::new());
+        assert_eq!(read_frame(&mut empty).unwrap(), FrameOutcome::Eof);
+
+        let mut zero = io::Cursor::new(frame_bytes(b""));
+        assert!(matches!(
+            read_frame(&mut zero),
+            Ok(FrameOutcome::BadJson(_))
+        ));
+    }
+
+    #[test]
+    fn id_v2_largo_se_descarta() {
+        let long_id = "x".repeat(MAX_ID_CHARS + 1);
+        let r = Incoming::parse(&json!({
+            "v": 2, "id": long_id, "type": "ping", "payload": {}
+        }));
+        assert_eq!(r.id, None, "un id de más de 256 caracteres se descarta");
+
+        let ok_id = "x".repeat(MAX_ID_CHARS);
+        let r = Incoming::parse(&json!({
+            "v": 2, "id": ok_id, "type": "ping", "payload": {}
+        }));
+        assert_eq!(r.id.as_deref(), Some("x".repeat(MAX_ID_CHARS).as_str()));
     }
 }

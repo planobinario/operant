@@ -45,7 +45,13 @@ REM pythonw.exe (sin consola) para que el host corra en silencio.
 set WRAPPER_PATH=%SCRIPT_DIR%operant_host.bat
 
 REM --- Generar el manifest JSON (apunta al wrapper, no al .py) ---
-%PY% -c "import json; m={'name':r'%HOST_NAME%','description':'Operant native host (yt-dlp/ffmpeg)','path':r'%WRAPPER_PATH%','type':'stdio','allowed_origins':['chrome-extension://%EXT_ID%/']}; open(r'%MANIFEST_PATH%','w').write(json.dumps(m,indent=2))" || (
+REM Los valores viajan por variables de entorno, nunca interpolados en el
+REM codigo Python: un ID/ruta con comillas escaparia del string.
+set OPERANT_EXT_ID=%EXT_ID%
+set OPERANT_HOST_NAME=%HOST_NAME%
+set OPERANT_WRAPPER_PATH=%WRAPPER_PATH%
+set OPERANT_MANIFEST_PATH=%MANIFEST_PATH%
+%PY% -c "import json,os; m={'name':os.environ['OPERANT_HOST_NAME'],'description':'Operant native host (yt-dlp/ffmpeg)','path':os.environ['OPERANT_WRAPPER_PATH'],'type':'stdio','allowed_origins':['chrome-extension://'+os.environ['OPERANT_EXT_ID']+'/']}; open(os.environ['OPERANT_MANIFEST_PATH'],'w').write(json.dumps(m,indent=2))" || (
     echo [ERROR] No se pudo escribir el manifest del host.
     exit /b 1
 )

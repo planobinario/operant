@@ -14,6 +14,13 @@ tempfile = "3"
 base64 = "0.22"
 regex = "1.10"
 fastrand = "2.0"
+sha2 = "0.10"
+
+# tar.xz solo se usa en Linux (build BtbN de ffmpeg); acotarlo por plataforma
+# evita el build C de lzma-sys en Windows/macOS.
+[target.'cfg(target_os = "linux")'.dependencies]
+xz2 = "0.1"
+tar = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
@@ -27,5 +34,4 @@ windows-sys = { version = "0.59", features = [
 opt-level = "z"
 lto = true
 codegen-units = 1
-panic = "abort"
 strip = true

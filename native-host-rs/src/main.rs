@@ -8,13 +8,49 @@ mod ytdl;
 // 64 KB en ffmpeg/yt-dlp) y con tail de stderr para diagnóstico.
 mod proc;
 
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use protocol::{read_message, Incoming, MessageSender, PROTOCOLS, PROTOCOL_V2};
+use protocol::{read_frame, FrameOutcome, Incoming, MessageSender, PROTOCOLS, PROTOCOL_V2};
 use recorder::RecorderManager;
-use tools::tools_status;
+
+/// Máximo de trabajos de medios concurrentes (ytdl, ffmpeg-op,
+/// ytdl-list-formats, check-updates). El exceso recibe un `tool-error` busy
+/// inmediato en vez de spawnear otro proceso pesado.
+const MAX_MEDIA_JOBS: usize = 4;
+
+/// Guardia RAII del cupo de trabajos de medios: al soltarla (fin del hilo del
+/// job) libera la plaza.
+struct MediaJobGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl MediaJobGuard {
+    fn acquire(counter: &Arc<AtomicUsize>) -> Option<Self> {
+        loop {
+            let cur = counter.load(Ordering::SeqCst);
+            if cur >= MAX_MEDIA_JOBS {
+                return None;
+            }
+            if counter
+                .compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return Some(Self {
+                    counter: Arc::clone(counter),
+                });
+            }
+        }
+    }
+}
+
+impl Drop for MediaJobGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 fn is_stdin_pipe() -> bool {
     #[cfg(windows)]
@@ -45,8 +81,10 @@ fn main() {
         println!("  operant-host [opciones]");
         println!();
         println!("Opciones:");
-        println!("  --install      Registra el host en Chrome, Edge y Firefox (silencioso)");
-        println!("  --uninstall    Elimina el registro del host del sistema");
+        println!("  --install      Registra el host en Chrome, Chromium, Edge, Brave y Firefox");
+        println!("                 (manifests por usuario en los directorios NativeMessagingHosts");
+        println!("                 del navegador; en Windows, además, el registro HKCU)");
+        println!("  --uninstall    Elimina el registro del host de todos los navegadores");
         println!("  --help, -h     Muestra esta ayuda");
         println!();
         println!("Si se ejecuta mediante doble clic, se auto-instala automáticamente.");
@@ -82,15 +120,41 @@ fn main() {
     let base_sender = MessageSender::new();
     let recorder = RecorderManager::new();
     let installing: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+    let media_jobs: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
 
+    let mut stdin = std::io::stdin().lock();
     loop {
-        let raw = match read_message::<Value>() {
-            Ok(Some(m)) => m,
-            Ok(None) => break, // Fin de conexión del navegador
+        // EOF (navegador cerrado) sale del bucle; una trama mala u oversize
+        // responde con error y CONTINÚA: un solo mensaje corrupto no debe
+        // matar el host ni los jobs en curso. Solo se sale si la trama supera
+        // el tope de drenado (64 MiB) o si el propio stream falla.
+        // Todavía no hay petición que contextualizar en los errores de
+        // framing, así que se usa el sender base y el mensaje sale en v1 plano.
+        let raw = match read_frame(&mut stdin) {
+            Ok(FrameOutcome::Message(v)) => v,
+            Ok(FrameOutcome::Eof) => break, // Fin de conexión del navegador
+            Ok(FrameOutcome::BadJson(msg)) => {
+                let _ = base_sender.send(&json!({
+                    "type": "error",
+                    "message": format!("Mensaje malformado: {}", msg)
+                }));
+                continue;
+            }
+            Ok(FrameOutcome::Oversize) => {
+                let _ = base_sender.send(&json!({
+                    "type": "error",
+                    "message": "Mensaje demasiado grande (máximo 10 MiB); descartado."
+                }));
+                continue;
+            }
+            Ok(FrameOutcome::FatalOversize) => {
+                let _ = base_sender.send(&json!({
+                    "type": "error",
+                    "message": "Mensaje entrante desproporcionado; cerrando el host."
+                }));
+                break;
+            }
             Err(e) => {
-                // Todavía no hay petición que contextualizar, así que se usa el
-                // sender base y el mensaje sale en v1 plano. Un cliente v2 lo
-                // entiende igual: su envoltorio sabe desenvolver un objeto plano.
                 let _ = base_sender.send(&json!({
                     "type": "error",
                     "message": format!("Error leyendo mensaje: {}", e)
@@ -108,26 +172,48 @@ fn main() {
         let msg_type = incoming.kind.as_str();
         match msg_type {
             "ping" => {
-                let _ = sender.send(&json!({
-                    "type": "pong",
-                    "tools": tools_status(),
-                    // HANDSHAKE ADITIVO. Un cliente v1 ve un campo que no conoce y
-                    // lo ignora; uno v2 lee las capacidades y decide si habla v2.
-                    // Por eso el ping se puede hacer siempre en v1 plano: es la
-                    // unica peticion que no necesita envelopedarse para detectar
-                    // si el host la soporta.
-                    "protocols": PROTOCOLS,
-                    "protocol": PROTOCOL_V2,
-                    "host": env!("CARGO_PKG_VERSION"),
-                }));
-            }
-            "check-updates" => {
+                // El pong NO se calcula en el hilo principal: tools_status()
+                // lanza procesos (--version) y una petición de red. Se atiende
+                // en un hilo como el resto de operaciones y se responde de
+                // forma asíncrona, con el MISMO tipo/campos de siempre. La
+                // caché de 60 s de tools_status hace que pings seguidos no
+                // relancen nada.
                 let s_clone = sender.clone();
                 std::thread::spawn(move || {
-                    let _ = tools::fetch_ytdlp_latest();
+                    let _ = s_clone.send(&json!({
+                        "type": "pong",
+                        "tools": tools::tools_status(),
+                        // HANDSHAKE ADITIVO. Un cliente v1 ve un campo que no conoce y
+                        // lo ignora; uno v2 lee las capacidades y decide si habla v2.
+                        // Por eso el ping se puede hacer siempre en v1 plano: es la
+                        // unica peticion que no necesita envelopedarse para detectar
+                        // si el host la soporta.
+                        "protocols": PROTOCOLS,
+                        "protocol": PROTOCOL_V2,
+                        "host": env!("CARGO_PKG_VERSION"),
+                    }));
+                });
+            }
+            "check-updates" => {
+                // Sujeto al tope de trabajos de medios (4). La caché de la
+                // última versión hace que el fetch no se duplique con
+                // tools_status().
+                let guard = match MediaJobGuard::acquire(&media_jobs) {
+                    Some(g) => g,
+                    None => {
+                        let _ = sender.send(&json!({
+                            "type": "tool-error",
+                            "message": "busy: demasiados trabajos de medios en curso"
+                        }));
+                        continue;
+                    }
+                };
+                let s_clone = sender.clone();
+                std::thread::spawn(move || {
+                    let _guard = guard;
                     let _ = s_clone.send(&json!({
                         "type": "tools-status",
-                        "tools": tools_status()
+                        "tools": tools::tools_status()
                     }));
                 });
             }
@@ -143,7 +229,7 @@ fn main() {
                 }
 
                 {
-                    let mut lock = installing.lock().unwrap();
+                    let mut lock = installing.lock().unwrap_or_else(|e| e.into_inner());
                     if lock.contains(&tool) {
                         let _ = sender.send(&json!({
                             "type": "tool-error",
@@ -163,7 +249,8 @@ fn main() {
                     } else {
                         tools::install_ffmpeg(s_clone);
                     }
-                    let mut lock = inst_clone.lock().unwrap();
+                    tools::invalidate_tools_status_cache();
+                    let mut lock = inst_clone.lock().unwrap_or_else(|e| e.into_inner());
                     lock.remove(&tool);
                 });
             }
@@ -172,6 +259,7 @@ fn main() {
                 let s_clone = sender.clone();
                 std::thread::spawn(move || {
                     let res = tools::uninstall_tool(&tool);
+                    tools::invalidate_tools_status_cache();
                     let _ = s_clone.send(&json!({
                         "type": "tool-uninstalled",
                         "tool": tool,
@@ -187,9 +275,20 @@ fn main() {
                     let _ = sender.send(&json!({ "type": "error", "message": "URL vacía." }));
                     continue;
                 }
+                let guard = match MediaJobGuard::acquire(&media_jobs) {
+                    Some(g) => g,
+                    None => {
+                        let _ = sender.send(&json!({
+                            "type": "tool-error",
+                            "message": "busy: demasiados trabajos de medios en curso"
+                        }));
+                        continue;
+                    }
+                };
                 let fmt = incoming.arg("format").map(|s| s.to_string());
                 let s_clone = sender.clone();
                 std::thread::spawn(move || {
+                    let _guard = guard;
                     ytdl::run_download(&url, fmt, s_clone);
                 });
             }
@@ -200,8 +299,19 @@ fn main() {
                         sender.send(&json!({ "type": "formats-error", "message": "URL vacía." }));
                     continue;
                 }
+                let guard = match MediaJobGuard::acquire(&media_jobs) {
+                    Some(g) => g,
+                    None => {
+                        let _ = sender.send(&json!({
+                            "type": "tool-error",
+                            "message": "busy: demasiados trabajos de medios en curso"
+                        }));
+                        continue;
+                    }
+                };
                 let s_clone = sender.clone();
                 std::thread::spawn(move || {
+                    let _guard = guard;
                     ytdl::list_formats(&url, s_clone);
                 });
             }
@@ -212,10 +322,21 @@ fn main() {
                         sender.send(&json!({ "type": "ffmpeg-error", "message": "URL vacía." }));
                     continue;
                 }
+                let guard = match MediaJobGuard::acquire(&media_jobs) {
+                    Some(g) => g,
+                    None => {
+                        let _ = sender.send(&json!({
+                            "type": "tool-error",
+                            "message": "busy: demasiados trabajos de medios en curso"
+                        }));
+                        continue;
+                    }
+                };
                 let op = incoming.arg_string("op");
                 let options = incoming.arg_value("options");
                 let s_clone = sender.clone();
                 std::thread::spawn(move || {
+                    let _guard = guard;
                     ffmpeg_ops::run_ffmpeg_op(&url, &op, options, s_clone);
                 });
             }

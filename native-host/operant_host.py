@@ -22,13 +22,14 @@ import tarfile
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 import urllib.error
 import uuid
 import zipfile
 
 HOST_NAME = "com.operant.native_host"
-GH_UA = "operant/0.4"
+GH_UA = "operant/0.5.0"
 CACHE_TTL_SECONDS = 24 * 3600
 YTDLP_DL_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/"
 GYAN_FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
@@ -42,7 +43,7 @@ FFMPEG_OPS = {
     "compress": {"ext": "mp4", "args": lambda o: ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(o.get("crf", 28)), "-c:a", "aac"]},
     "resize-50": {"ext": "mp4", "args": lambda o: ["-vf", "scale=iw*0.5:ih*0.5", "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac"]},
     "img-jpg": {"ext": "jpg", "args": lambda o: ["-q:v", "2"]},
-    "img-webp": {"ext": "webm", "args": lambda o: ["-q:v", "75"]},
+    "img-webp": {"ext": "webp", "args": lambda o: ["-q:v", "75"]},
     # HLS/DASH: ffmpeg lee el manifiesto directamente por URL y lo reensambla
     # a un mp4 (concat de segmentos). Sin descarga previa del manifiesto.
     "hls-dash": {"ext": "mp4", "url_input": True, "args": lambda o: ["-c", "copy", "-movflags", "+faststart"]},
@@ -61,10 +62,44 @@ TOOLS = {
 
 # ---------- utilidades ----------
 
+# Contexto de respuesta por hilo: versión negociada e id de correlación de la
+# petición que este hilo está atendiendo. Se fija en el bucle de despacho
+# (main) y se propaga a los hilos trabajadores en _spawn.
+_ctx = threading.local()
+_send_lock = threading.Lock()
+
+
 def send_message(msg):
-    data = json.dumps(msg, ensure_ascii=False).encode("utf-8")
-    sys.stdout.buffer.write(len(data).to_bytes(4, "little") + data)
-    sys.stdout.buffer.flush()
+    # Envoltorio v2 (paridad con protocol.rs): si este hilo atiende una
+    # petición v2, la respuesta sale con envelope {v, id, type, payload}.
+    # En v1 (o sin contexto) el mensaje sale plano, como siempre.
+    out = msg
+    if getattr(_ctx, "version", 1) == 2 and isinstance(msg, dict):
+        payload = {k: v for k, v in msg.items() if k != "type"}
+        out = {"v": 2, "type": msg.get("type", ""), "payload": payload}
+        ctx_id = getattr(_ctx, "id", None)
+        if ctx_id:
+            out["id"] = ctx_id
+    data = json.dumps(out, ensure_ascii=False).encode("utf-8")
+    # El header de longitud y el cuerpo deben escribirse atómicamente: varios
+    # hilos (progreso de descargas) emiten a la vez y un intercalado corrompe
+    # el framing para el navegador.
+    with _send_lock:
+        sys.stdout.buffer.write(len(data).to_bytes(4, "little") + data)
+        sys.stdout.buffer.flush()
+
+
+def _spawn(target, *args):
+    """Lanza un hilo trabajador propagando el contexto v2/v1 del hilo actual."""
+    version = getattr(_ctx, "version", 1)
+    ctx_id = getattr(_ctx, "id", None)
+
+    def runner():
+        _ctx.version = version
+        _ctx.id = ctx_id
+        target(*args)
+
+    threading.Thread(target=runner, daemon=True).start()
 
 
 def read_message():
@@ -96,6 +131,56 @@ def state_path():
 
 def is_windows():
     return os.name == "nt"
+
+
+# IPs de metadatos de nube: bloqueadas siempre (paridad con validate_http_url
+# del host Rust).
+_METADATA_HOSTS = {"169.254.169.254", "fd00:ec2::254"}
+
+
+def validate_http_url(url):
+    """Paridad-lite de la política de esquemas del host Rust: solo http/https;
+    metadatos siempre bloqueados; loopback/privadas/link-local/.local/
+    localhost bloqueados salvo OPERANT_ALLOW_PRIVATE=1. Devuelve bool."""
+    if not isinstance(url, str) or not url.strip():
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+    except Exception:  # noqa: BLE001
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().rstrip(".").lower()
+    if not host:
+        return False
+    if host in _METADATA_HOSTS:
+        return False
+    if os.environ.get("OPERANT_ALLOW_PRIVATE") == "1":
+        return True
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        return False
+    # Rangos IP (comprobación ligera sin ipaddress: basta prefijo numérico).
+    octets = host.split(".")
+    if len(octets) == 4 and all(o.isdigit() for o in octets):
+        a, b = int(octets[0]), int(octets[1])
+        if a == 127 or a == 10 or a == 0:
+            return False
+        if a == 172 and 16 <= b <= 31:
+            return False
+        if a == 192 and b == 168:
+            return False
+        if a == 169 and b == 254:
+            return False
+        if a == 100 and 64 <= b <= 127:  # CGNAT
+            return False
+        return True
+    if ":" in host:  # literal IPv6 (hostname lo desempaqueta sin corchetes)
+        if host == "::1" or host == "::":
+            return False
+        first = int(host.split(":")[0] or "0", 16)
+        if first & 0xFFC0 == 0xFE80 or first & 0xFE00 == 0xFC00:  # link-local / ULA
+            return False
+    return True
 
 
 def exe_name(tool):
@@ -601,6 +686,11 @@ def run_ffmpeg_op(url, op, options):
             cmd = [ffmpeg["path"], "-y", "-i", src_v, *args, "-progress", "pipe:1", "-nostats", out_path]
         elif op_cfg.get("url_input"):
             # HLS/DASH: ffmpeg lee el manifiesto por URL (concat de segmentos).
+            # ffmpeg tocará la red directamente: misma política de esquemas
+            # que el host Rust (solo http/https, sin privadas/metadatos).
+            if not validate_http_url(url):
+                send_message({"type": "ffmpeg-error", "message": "URL no permitida (solo http/https públicos)."})
+                return
             src_arg = url
             send_message({"type": "ffmpeg-progress", "phase": "process", "progress": 0})
             duration = probe_duration(ffmpeg["path"], src_arg)
@@ -694,7 +784,7 @@ def _rec_end(session, filename):
     if not sess:
         send_message({"type": "rec-error", "session": session, "message": "Sesion de grabacion invalida."})
         return
-    threading.Thread(target=_rec_finish, args=(sess, filename), daemon=True).start()
+    _spawn(_rec_finish, sess, filename)
 
 
 def _rec_cancel(session):
@@ -759,10 +849,43 @@ installing = set()
 install_lock = threading.Lock()
 
 
+def _uninstall_tool(tool):
+    """Elimina los binarios de `tool` de bin_dir (paridad con uninstall_tool
+    del host Rust) y responde tool-uninstalled."""
+    bd = bin_dir()
+    exts = [".exe", ""] if is_windows() else [""]
+    targets = []
+    if tool == "yt-dlp":
+        names = ["yt-dlp.new.exe", "yt-dlp.new"]
+        targets = [os.path.join(bd, "yt-dlp" + e) for e in exts]
+        targets += [os.path.join(bd, n) for n in names]
+    elif tool == "ffmpeg":
+        targets = []
+        for sub in ("ffmpeg", "ffprobe", "ffplay"):
+            targets += [os.path.join(bd, sub + e) for e in exts]
+            targets += [os.path.join(bd, sub + ".new.exe"), os.path.join(bd, sub + ".new")]
+    else:
+        send_message({"type": "tool-uninstalled", "tool": tool, "ok": False,
+                      "error": f"Herramienta no soportada para desinstalación: {tool}",
+                      "tools": tools_status()})
+        return
+    error = None
+    for path in targets:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            error = str(exc)
+            break
+    send_message({"type": "tool-uninstalled", "tool": tool, "ok": error is None,
+                  "error": error, "tools": tools_status()})
+
+
 def handle(msg):
     msg_type = msg.get("type")
     if msg_type == "ping":
-        send_message({"type": "pong", "tools": tools_status()})
+        send_message({"type": "pong", "tools": tools_status(), "protocols": [1, 2], "protocol": 2})
     elif msg_type == "check-updates":
         # Fuerza refresco de la cache de versiones
         try:
@@ -777,28 +900,28 @@ def handle(msg):
                 send_message({"type": "tool-error", "tool": tool, "message": "Ya hay una instalacion en curso."})
                 return
             installing.add(tool)
-        threading.Thread(target=_update_tool, args=(tool,), daemon=True).start()
+        _spawn(_update_tool, tool)
+    elif msg_type == "uninstall":
+        _spawn(_uninstall_tool, msg.get("tool", ""))
     elif msg_type == "ytdl":
         url = msg.get("url", "")
         if not url:
             send_message({"type": "error", "message": "URL vacia."})
             return
         os.makedirs(OUTPUT_DIR, exist_ok=True)
-        threading.Thread(target=run_ytdl, args=(url, msg.get("format")), daemon=True).start()
+        _spawn(run_ytdl, url, msg.get("format"))
     elif msg_type == "ytdl-list-formats":
         url = msg.get("url", "")
         if not url:
             send_message({"type": "formats-error", "message": "URL vacia."})
             return
-        threading.Thread(target=list_ytdlp_formats, args=(url,), daemon=True).start()
+        _spawn(list_ytdlp_formats, url)
     elif msg_type == "ffmpeg-op":
         url = msg.get("url", "")
         if not url:
             send_message({"type": "ffmpeg-error", "message": "URL vacia."})
             return
-        threading.Thread(
-            target=run_ffmpeg_op, args=(url, msg.get("op", ""), msg.get("options") or {}), daemon=True
-        ).start()
+        _spawn(run_ffmpeg_op, url, msg.get("op", ""), msg.get("options") or {})
     elif msg_type == "rec-begin":
         _rec_begin()
     elif msg_type == "rec-append":
@@ -832,6 +955,20 @@ def main():
         msg = read_message()
         if msg is None:
             break
+        # Desenvoltura v2 en el borde (paridad con protocol.rs): si el mensaje
+        # trae envelope {v: 2, payload: {...}}, el payload es el mensaje y el
+        # contexto (versión + id, con tope de 256 caracteres) manda en las
+        # respuestas de este hilo y de los trabajadores que lance.
+        if isinstance(msg, dict) and msg.get("v") == 2 and isinstance(msg.get("payload"), dict):
+            payload = dict(msg["payload"])
+            payload["type"] = msg.get("type", "")
+            _ctx.version = 2
+            raw_id = msg.get("id")
+            _ctx.id = raw_id if isinstance(raw_id, str) and len(raw_id) <= 256 else None
+            msg = payload
+        else:
+            _ctx.version = 1
+            _ctx.id = None
         try:
             handle(msg)
         except Exception as exc:  # noqa: BLE001

@@ -12,10 +12,10 @@ for %%P in (pythonw pyw python) do (
 )
 if not defined PY (
   for %%D in ("%LOCALAPPDATA%\Programs\Python\Python*\pythonw.exe" "C:\Python*\pythonw.exe") do (
-    if exist "%%D" set PY="%%D"
+    if exist "%%D" set PY=%%D
   )
 )
 if not defined PY exit /b 1
 
-"%PY%" "%SCRIPT%" %*
-exit /b 0
+"%PY%" "%SCRIPT%" "%*"
+exit /b %ERRORLEVEL%
