@@ -90,6 +90,12 @@ fechas son las de git; el detalle fino vive en el historial de commits.
   elegida por el usuario (FS Access, persistida en IndexedDB) para las
   entregas por cola/HLS/DASH/grabaciones, con fallback al gestor de
   descargas cuando el permiso no está concedido.
+- **Extracciones puras y auditoría ampliada:** predicado de filtros y
+  construcción de filtros DNR viven en módulos compartidos testeados
+  (la regresión del `||host` escapado queda fijada por test); la auditoría
+  del panel suma secciones A8 (entrega a carpeta destino), A9 (pipeline de
+  grabación de pantalla con captura simulada) y A10 (DASH desde la card):
+  57 checks en verde.
 - **Host nativo (Rust y Python):** timeouts con kill en subprocesos, ping
   asíncrono con caché, política de URLs (solo http/https, privadas
   bloqueadas salvo `OPERANT_ALLOW_PRIVATE=1`, metadata siempre), `--` y
