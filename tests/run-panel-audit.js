@@ -5,16 +5,20 @@
 // capturas de las vistas grid/lista/masonry.
 // Uso: node tests/run-panel-audit.js
 
-const puppeteer = require("puppeteer-core");
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
-const { start: startFixtures } = require("./fixtures-server");
+import puppeteer from "puppeteer-core";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
+import { start as startFixtures } from "./fixtures-server.js";
+import { resolveChrome, pickFreePort, waitForHttp } from "./chrome-resolve.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXT_SRC = path.resolve(__dirname, "..", "src");
 const RESULTS = path.join(__dirname, "results");
-const CFT_CACHE = path.join(__dirname, ".chrome");
-const FIXTURE = "http://localhost:8765";
+// Puerto efímero elegido en main() (nada de 8765 fijo).
+let FIXTURE = "http://localhost:8765";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let PASS = 0;
@@ -26,16 +30,6 @@ function check(cond, desc) {
   console.log(`  [${cond ? "PASS" : "FAIL"}] ${desc}`);
 }
 
-async function findExe() {
-  for (const plat of fs.readdirSync(path.join(CFT_CACHE, "chrome"))) {
-    for (const v of fs.readdirSync(path.join(CFT_CACHE, "chrome", plat))) {
-      const exe = path.join(CFT_CACHE, "chrome", plat, v, "chrome.exe");
-      if (fs.existsSync(exe)) return exe;
-    }
-  }
-  return null;
-}
-
 const panelEval = (p, expr, label, ms = 12000) =>
   Promise.race([
     p.evaluate(expr).then((r) => ({ ok: true, value: r })),
@@ -44,9 +38,14 @@ const panelEval = (p, expr, label, ms = 12000) =>
 
 (async () => {
   fs.mkdirSync(RESULTS, { recursive: true });
-  startFixtures(8765);
+  const { executablePath: chromeExe, note: chromeNote } = await resolveChrome();
+  console.log("Navegador:", chromeNote);
+  const fixturePort = await pickFreePort();
+  FIXTURE = `http://localhost:${fixturePort}`;
+  startFixtures(fixturePort);
+  await waitForHttp(FIXTURE + "/big.html");
   const browser = await puppeteer.launch({
-    executablePath: await findExe(),
+    executablePath: chromeExe,
     headless: true,
     userDataDir: fs.mkdtempSync(path.join(os.tmpdir(), "operant-audit-")),
     ignoreDefaultArgs: ["--disable-extensions", "--enable-automation"],
@@ -79,7 +78,9 @@ const panelEval = (p, expr, label, ms = 12000) =>
   panel.on("console", (m) => {
     if (m.type() === "error") panelErrors.push(m.text().slice(0, 200));
   });
-  await panel.goto(`chrome-extension://${extId}/panel/panel.html`, { waitUntil: "domcontentloaded" });
+  // ?operant-debug: el panel solo expone el seam __operant (pin/setState/dlState,
+  // que usa esta auditoría) con esa query; sin ella no hay hooks de test.
+  await panel.goto(`chrome-extension://${extId}/panel/panel.html?operant-debug`, { waitUntil: "domcontentloaded" });
   await sleep(1500);
   await page.bringToFront();
   await sleep(4000);
@@ -130,7 +131,12 @@ const panelEval = (p, expr, label, ms = 12000) =>
   // -----------------------------------------------------
   // 1) `check(true, ...)` incondicional: sumaba un PASS al recuento sin
   //    comprobar nada. Ahora se comprueba que los ficheros existen de verdad.
-  const expectedShots = ["screenshot-grid.png", "screenshot-list.png", "screenshot-masonry.png"];
+  //    Ojo: la lista tiene que ser la de las capturas que ESTE bloque acaba de
+  //    escribir (screenshot-full/masonry del bucle de arriba). La anterior
+  //    pedía screenshot-grid/list, que ya no se generan: solo pasaba si
+  //    quedaban ficheros viejos en tests/results/ (en un clon limpio/CI eso
+  //    es un FAIL permanente sin relación con el producto).
+  const expectedShots = ["screenshot-full.png", "screenshot-masonry.png"];
   const missingShots = expectedShots.filter((f) => !fs.existsSync(path.join(RESULTS, f)));
   check(
     missingShots.length === 0,
@@ -147,7 +153,7 @@ const panelEval = (p, expr, label, ms = 12000) =>
   // ============ A2: cola de descargas por chunks (Range real) ============
   console.log("== A2. Cola de descargas por chunks (Range real) x3 ==");
   const panel2 = await browser.newPage();
-  await panel2.goto(`chrome-extension://${extId}/panel/panel.html`, { waitUntil: "domcontentloaded" });
+  await panel2.goto(`chrome-extension://${extId}/panel/panel.html?operant-debug`, { waitUntil: "domcontentloaded" });
   await sleep(1200);
   for (let i = 1; i <= 3; i++) {
     await panel2.evaluate(`window.__operant.startDl({url: '${FIXTURE}/ranged.bin', filename: 'ranged-${i}.bin'})`);
@@ -185,7 +191,7 @@ const panelEval = (p, expr, label, ms = 12000) =>
   await tabBig.goto(FIXTURE + "/big.html", { waitUntil: "domcontentloaded" });
   await sleep(1200);
   const panel3 = await browser.newPage();
-  await panel3.goto(`chrome-extension://${extId}/panel/panel.html`, { waitUntil: "domcontentloaded" });
+  await panel3.goto(`chrome-extension://${extId}/panel/panel.html?operant-debug`, { waitUntil: "domcontentloaded" });
   await sleep(1200);
 
   await tabBig.bringToFront();
@@ -214,7 +220,7 @@ const panelEval = (p, expr, label, ms = 12000) =>
   const panel4 = await browser.newPage();
   const panelErrors4 = [];
   panel4.on("pageerror", (e) => panelErrors4.push(String(e).slice(0, 200)));
-  await panel4.goto(`chrome-extension://${extId}/panel/panel.html`, { waitUntil: "domcontentloaded" });
+  await panel4.goto(`chrome-extension://${extId}/panel/panel.html?operant-debug`, { waitUntil: "domcontentloaded" });
   await sleep(800);
   await panel4.evaluate(`window.__operant.pin = true`);
 
@@ -249,7 +255,22 @@ const panelEval = (p, expr, label, ms = 12000) =>
 
   // Con "ocultar <10 KB" activado, los 6 pequenos se ocultan pero no se
   // muestra vacio: quedan 20 visibles.
+  // Re-inyectar MIX justo antes: el SW puede pisar el estado inyectado con
+  // items reales de la pestaña (broadcast state-updated compartiendo perfil
+  // entre secciones), y el filtro se mediria sobre otra lista — la causa de
+  // la intermitencia histórica de este check.
+  await panel4.evaluate(`window.__operant.setState(${MIX}, { tab: "image" })`);
+  await panel4.waitForFunction(
+    () => document.querySelectorAll('#grid .card:not(.skeleton)').length === 26,
+    { timeout: 8000 }
+  ).catch(() => {});
   await panel4.evaluate(`(() => { const c = document.getElementById('chkHideSmall'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);
+  // Espera real al re-render (debounce + persistencia async): el sleep fijo
+  // de 400ms era la causa de la intermitencia de este check.
+  await panel4.waitForFunction(
+    () => document.querySelectorAll('#grid .card:not(.skeleton)').length === 20,
+    { timeout: 8000 }
+  ).catch(() => {});
   await sleep(400);
   const s4b = await panel4.evaluate(`({
     cards: document.querySelectorAll('#grid .card:not(.skeleton)').length,
@@ -314,7 +335,7 @@ const panelEval = (p, expr, label, ms = 12000) =>
   const panel5 = await browser.newPage();
   const panelErrors5 = [];
   panel5.on("pageerror", (e) => panelErrors5.push(String(e).slice(0, 200)));
-  await panel5.goto(`chrome-extension://${extId}/panel/panel.html`, { waitUntil: "domcontentloaded" });
+  await panel5.goto(`chrome-extension://${extId}/panel/panel.html?operant-debug`, { waitUntil: "domcontentloaded" });
   await sleep(800);
   await panel5.evaluate(`window.__operant.pin = true`);
   // Aislamiento: A4 pudo dejar la vista guardada en storage.local.
@@ -367,8 +388,8 @@ const panelEval = (p, expr, label, ms = 12000) =>
   // Evidencia visual: popover abierto + lightbox con una imagen real del fixture.
   const MIX5 = JSON.stringify([
     ...Array.from({ length: 8 }, (_, i) => ({
-      url: `http://localhost:8765/img/photo-${i}.png`,
-      type: "image", ext: "png", domain: "localhost:8765",
+      url: `${FIXTURE}/img/photo-${i}.png`,
+      type: "image", ext: "png", domain: new URL(FIXTURE).host,
       sizeKB: 5 + i, sizeUnknown: false, source: "dom",
       // sin w/h a propósito: la vista full mide la imagen al cargar
     })),
@@ -409,13 +430,17 @@ const panelEval = (p, expr, label, ms = 12000) =>
       toolbar: c.querySelectorAll('.lc-toolbar button').length,
     };
   })()`);
-  check(listCheck.hasUrl && listCheck.urlTitle === "http://localhost:8765/img/photo-0.png",
+  check(listCheck.hasUrl && listCheck.urlTitle === `${FIXTURE}/img/photo-0.png`,
     `vista full: URL de origen debajo de la imagen (${listCheck.urlTitle})`);
   check(listCheck.hasFileName === false, `sin texto de nombre de archivo (ImageEye-style)`);
   check(listCheck.toolbar === 4, `toolbar hover con 4 acciones (${listCheck.toolbar})`);
 
   // Aspect ratio real sin recortar: la imagen 1x1 del fixture se mide al
   // cargar y el badge de dimensiones aparece; la card crece a su altura real.
+  // La geometría (aspect-ratio/altura) solo se resuelve con la pestaña
+  // visible: en headless la página oculta congela el layout (1px). Traer el
+  // panel al frente antes de medir — sin esto el check mide el entorno.
+  await panel5.bringToFront().catch(() => {});
   await sleep(800);
   const aspectCheck = await panel5.evaluate(`(() => {
     const card = document.querySelector('#grid .card');
@@ -462,7 +487,7 @@ const panelEval = (p, expr, label, ms = 12000) =>
   const tabSpa = await browser.newPage();
   await tabSpa.goto(FIXTURE + "/gallery.html", { waitUntil: "domcontentloaded" });
   const panel6 = await browser.newPage();
-  await panel6.goto(`chrome-extension://${extId}/panel/panel.html`, { waitUntil: "domcontentloaded" });
+  await panel6.goto(`chrome-extension://${extId}/panel/panel.html?operant-debug`, { waitUntil: "domcontentloaded" });
   await tabSpa.bringToFront();
   await sleep(3500);
   await panel6.evaluate(`window.__operant.pin = true`);
@@ -497,7 +522,7 @@ const panelEval = (p, expr, label, ms = 12000) =>
   const tabPhotos = await browser.newPage();
   await tabPhotos.goto(FIXTURE + "/photos.html", { waitUntil: "domcontentloaded" });
   const panel7 = await browser.newPage();
-  await panel7.goto(`chrome-extension://${extId}/panel/panel.html`, { waitUntil: "domcontentloaded" });
+  await panel7.goto(`chrome-extension://${extId}/panel/panel.html?operant-debug`, { waitUntil: "domcontentloaded" });
   await tabPhotos.bringToFront();
   await sleep(3500);
   await panel7.evaluate(`window.__operant.pin = true`);
@@ -507,7 +532,15 @@ const panelEval = (p, expr, label, ms = 12000) =>
   await sleep(300);
   await panel7.evaluate(`document.getElementById('layoutSel').value = 'full'; document.getElementById('layoutSel').dispatchEvent(new Event('change'))`);
   await sleep(800);
+  // Idem A5: el lazy-load por IntersectionObserver no dispara en una pestaña
+  // oculta de headless. Frente ANTES de scrollear + espera real (los PNG del
+  // fixture se generan al vuelo y tardan).
+  await panel7.bringToFront().catch(() => {});
   await panel7.evaluate(`(() => { const g = document.getElementById('grid'); g.scrollTop = g.scrollHeight; })()`);
+  await panel7.waitForFunction(
+    () => [...document.querySelectorAll('#grid .lc-stage img')].filter((i) => i.complete && i.naturalWidth > 1).length >= 8,
+    { timeout: 30000 }
+  ).catch(() => {});
   await sleep(1200);
   const s7 = await panel7.evaluate(`({
     cards: document.querySelectorAll('#grid .card:not(.skeleton)').length,

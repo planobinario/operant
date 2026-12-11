@@ -28,11 +28,22 @@ import { existsSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// El wrapper REAL de la extensión (nada de reimplementarlo aquí: una copia
+// local solo comprobaría que el test coincide consigo mismo).
+import { wrapV2 } from "../../src/shared/native-protocol.js";
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+// Sin argumento: primer candidato que exista (`.exe` en Windows, binario
+// pelado en Linux/macOS), tanto en target/release como en native-host/.
+const EXE_CANDIDATES = [
+  resolve(ROOT, "native-host-rs/target/release/operant-host.exe"),
+  resolve(ROOT, "native-host-rs/target/release/operant-host"),
+  resolve(ROOT, "native-host/operant-host.exe"),
+  resolve(ROOT, "native-host/operant-host"),
+];
 const EXE =
-  process.argv[2] ||
-  process.env.OPERANT_HOST_PATH ||
-  resolve(ROOT, "native-host-rs/target/release/operant-host.exe");
+  process.argv[2] || process.env.OPERANT_HOST_PATH || EXE_CANDIDATES.find((p) => existsSync(p)) || EXE_CANDIDATES[0];
 
 // --- framing del protocolo: longitud u32 little-endian + JSON ---
 
@@ -145,11 +156,8 @@ function eq(actual, expected, msg) {
   if (a !== e) throw new Error(`${msg}: ${a} != ${e}`);
 }
 
-// ---velope helpers (lo que la extensión hace) ---
-
-function wrapV2(id, type, payload) {
-  return { v: 2, id, type, payload };
-}
+// wrapV2 viene de src/shared/native-protocol.js (import arriba): el envelope
+// que se prueba contra el binario es exactamente el que construye la extensión.
 
 // ===========================================================================
 
@@ -190,10 +198,25 @@ console.log(`Contrato del protocolo nativo contra ${EXE}\n`);
     assert(pong.tools && typeof pong.tools === "object", "falta `tools` en el pong");
   });
 
-  check("v1: una petición con argumentos llega al handler", () => {
-    // `ytdl-list-formats` con URL vacía responde formats-error sin lanzar nada:
-    // prueba de que los argumentos se leen del objeto plano.
-    assert(pong.type === "pong", "el ping debe responderse antes que cualquier otra cosa");
+  s.close();
+}
+
+// ------------------------------------------- v1 con argumentos -> handler
+{
+  const s = new HostSession(EXE);
+  s.send({ type: "ping" });
+  await s.wait((m) => m.type === "pong");
+  // Argumento distinguible: `install` con una herramienta inventada responde
+  // tool-error ECOANDO el nombre recibido en `tool`. Si el handler no leyera
+  // los argumentos del objeto plano, `tool` llegaría vacío y este check
+  // fallaría. (El antiguo check solo re-afirmaba el pong: no enviaba nada.)
+  const marker = "bogus-tool-xyz";
+  s.send({ type: "install", tool: marker });
+  const err = await s.wait((m) => m.type === "tool-error");
+
+  check("v1: una petición con argumentos llega al handler (eco del argumento)", () => {
+    assert(err.tool === marker, `el handler no recibió el argumento: tool=${JSON.stringify(err.tool)}`);
+    assert(/desconocida/i.test(err.message || ""), `mensaje inesperado: ${JSON.stringify(err).slice(0, 200)}`);
   });
 
   s.close();
@@ -282,17 +305,16 @@ console.log(`Contrato del protocolo nativo contra ${EXE}\n`);
 {
   const s = new HostSession(EXE);
   s.send({ type: "no-es-un-objeto-de-mensaje" });
-  const still = new HostSession(EXE);
-  still.send({ type: "ping" });
-  const pong = await still.wait((m) => m.type === "pong");
+  // La MISMA sesión: tras la petición rara, un ping en la misma conexión debe
+  // recibir pong. (Abrir otra sesión solo probaría que el proceso arranca.)
+  s.send({ type: "ping" });
+  const pong = await s.wait((m) => m.type === "pong");
 
   check("una petición v1 rara no rompe la sesión", () => {
-    assert(pong.type === "pong", "el host debe seguir respondiendo");
+    assert(pong.type === "pong", "el host debe seguir respondiendo en la misma sesión");
   });
 
-  void s;
   s.close();
-  still.close();
 }
 
 // --- resumen ---

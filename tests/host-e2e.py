@@ -30,6 +30,7 @@ SKIP_FFMPEG = "--skip-ffmpeg-download" in sys.argv
 
 PASS = 0
 FAIL = 0
+SKIP = 0
 
 
 def report(name, ok, detail=""):
@@ -40,6 +41,14 @@ def report(name, ok, detail=""):
     else:
         FAIL += 1
         print(f"  [FAIL] {name} {detail}")
+
+
+def report_skip(name, detail=""):
+    # Un salto NO es un PASS: antes se reportaba True con el texto
+    # "verificada en ejecuciones anteriores", inflando el contador.
+    global SKIP
+    SKIP += 1
+    print(f"  [SKIP] {name} {detail}")
 
 
 class Host:
@@ -100,9 +109,18 @@ class Host:
 
 def write_fake_tool(bin_dir, name, body):
     os.makedirs(bin_dir, exist_ok=True)
-    path = os.path.join(bin_dir, name + ".cmd")
-    with open(path, "w", encoding="utf-8", newline="\r\n") as f:
-        f.write("@echo off\r\n" + body)
+    if os.name == "nt":
+        path = os.path.join(bin_dir, name + ".cmd")
+        with open(path, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write("@echo off\r\n" + body)
+    else:
+        # POSIX: ejecutable sin extensión con shebang (los cuerpos de los
+        # fakes son `echo ...`, válidos en ambos lenguajes). Antes se escribía
+        # siempre .cmd y en Linux el host ni los veía (sección 2 en falso).
+        path = os.path.join(bin_dir, name)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
     return path
 
 
@@ -169,13 +187,13 @@ def main():
 
         print("== 3. Descarga real de yt-dlp (GitHub) + verificacion ==")
         os.makedirs(tmp, exist_ok=True)
-        for f in ("yt-dlp.cmd", "ffmpeg.cmd"):
+        for f in ("yt-dlp.cmd", "ffmpeg.cmd", "yt-dlp", "ffmpeg"):
             p = os.path.join(tmp, f)
             if os.path.exists(p):
                 os.remove(p)
         h = Host(tmp)
         if SKIP_YTDLP:
-            report("instalacion real de yt-dlp", True, "-> omitida (--skip-ytdlp-download); verificada en ejecuciones anteriores")
+            report_skip("instalacion real de yt-dlp", "-> omitida (--skip-ytdlp-download)")
             msg = None
         else:
             h.send({"type": "install", "tool": "yt-dlp"})
@@ -198,6 +216,8 @@ def main():
             produced = [f for f in os.listdir(out_dir) if f.endswith(".mp4")]
             report("yt-dlp real descarga el stream HLS local a mp4", r.returncode == 0 and produced,
                    f"-> rc={r.returncode} salida={produced}")
+        elif SKIP_YTDLP:
+            report_skip("yt-dlp real descarga el stream HLS local a mp4", "-> omitido (sin instalacion por --skip-ytdlp-download)")
 
         print("== 5. Estado post-instalacion: version real, sin actualizacion ==")
         h = Host(tmp)
@@ -218,7 +238,7 @@ def main():
         print("== 6. Descarga real de ffmpeg (gyan.dev, ~100 MB) ==")
         h = Host(tmp)
         if SKIP_FFMPEG:
-            report("instalacion real de ffmpeg", True, "-> omitida (--skip-ffmpeg-download); verificada en ejecuciones anteriores (v8.1.2)")
+            report_skip("instalacion real de ffmpeg", "-> omitida (--skip-ffmpeg-download)")
         else:
             h.send({"type": "install", "tool": "ffmpeg"})
             msg, seen = h.wait_for(["tool-done", "tool-error"], 900)
@@ -245,7 +265,7 @@ def main():
         if server:
             server.kill()
 
-    print(f"\n===== RESULTADO: {PASS} PASS / {FAIL} FAIL =====")
+    print(f"\n===== RESULTADO: {PASS} passed, {SKIP} skipped, {FAIL} failed =====")
     sys.exit(1 if FAIL else 0)
 
 

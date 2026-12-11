@@ -5,18 +5,22 @@
 //
 // Uso: node tests/run-verification.js [--public] [--no-screenshots] [--strict]
 
-const puppeteer = require("puppeteer-core");
-const { resolveBuildId, install, computeExecutablePath } = require("@puppeteer/browsers");
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
+import puppeteer from "puppeteer-core";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const { start: startFixtures } = require("./fixtures-server");
+import { start as startFixtures } from "./fixtures-server.js";
+import { resolveChrome, pickFreePort, waitForHttp } from "./chrome-resolve.js";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXT_SRC = path.resolve(__dirname, "..", "src");
 const RESULTS = path.join(__dirname, "results");
-const FIXTURE = "http://localhost:8765";
-const CFT_CACHE = path.join(__dirname, ".chrome");
+// Puerto efímero elegido en main(): nada de 8765 fijo (chocaba con instancias
+// del usuario y con otras ejecuciones en paralelo).
+let FIXTURE = "http://localhost:8765";
+let FIXTURE_HOST = "localhost:8765";
 
 const WITH_PUBLIC = process.argv.includes("--public");
 const SCREENSHOTS = !process.argv.includes("--no-screenshots");
@@ -24,31 +28,9 @@ const SCREENSHOTS = !process.argv.includes("--no-screenshots");
 const STRICT = process.argv.includes("--strict");
 
 // Chrome Stable 137+ ignora --load-extension: para cargar la extension en
-// pruebas hace falta un build de Chrome for Testing (ver TESTING.md).
-async function resolveChrome() {
-  if (process.env.CHROME_PATH && fs.existsSync(process.env.CHROME_PATH)) {
-    return { executablePath: process.env.CHROME_PATH, note: "CHROME_PATH (puede que no cargue extensiones en Stable >= 137)" };
-  }
-  const installed = fs.existsSync(CFT_CACHE) ? fs.readdirSync(CFT_CACHE) : [];
-  if (installed.length) {
-    const browserPath = path.join(CFT_CACHE, "chrome");
-    const platforms = fs.existsSync(browserPath) ? fs.readdirSync(browserPath) : [];
-    for (const plat of platforms) {
-      const versions = fs.readdirSync(path.join(browserPath, plat));
-      for (const v of versions) {
-        const exe = path.join(browserPath, plat, v, "chrome.exe");
-        if (fs.existsSync(exe)) return { executablePath: exe, note: `Chrome for Testing ${v}` };
-      }
-    }
-  }
-  console.log("Descargando Chrome for Testing (una sola vez, ~150 MB)...");
-  const buildId = await resolveBuildId("chrome", "stable", "latest");
-  await install({ browser: "chrome", buildId, cacheDir: CFT_CACHE });
-  return {
-    executablePath: computeExecutablePath({ browser: "chrome", buildId, cacheDir: CFT_CACHE }),
-    note: `Chrome for Testing ${buildId} (descargado)`,
-  };
-}
+// pruebas hace falta un build de Chrome for Testing (ver TESTING.md). La
+// resolución (caché o descarga del build pinneado) vive en chrome-resolve.js,
+// compartida con run-panel-audit.js.
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -115,6 +97,41 @@ async function waitStable(sw, tabId, timeoutMs = 12000) {
   return scanItems(sw, tabId);
 }
 
+// En --strict el caso 10 EXIGE un host que responda pong. Chrome busca los
+// manifiestos de Native Messaging junto al user-data-dir que pasa Puppeteer
+// (<userDataDir>/NativeMessagingHosts), NO en ~/.config/google-chrome: el
+// registro "del sistema" (install_host.sh) es invisible para este Chrome
+// (verificado: sin esto connectNative dice "host not found" aunque el
+// registro exista). Así que el propio harness registra el host Python de
+// referencia dentro de su perfil efímero, con el ID real de la extensión.
+// Solo en --strict: en modo normal se respeta lo que haya instalado en la
+// máquina (y el caso 10 se conforma con la desconexión limpia, sin afirmar
+// que el pong quedó verificado).
+function registerReferenceHost(userDataDir) {
+  const root = path.resolve(__dirname, "..");
+  const keyInfo = JSON.parse(fs.readFileSync(path.join(root, "native-host", "key_info.json"), "utf8"));
+  const hostPy = path.join(root, "native-host", "operant_host.py");
+  let hostPath = hostPy;
+  if (process.platform !== "win32") {
+    // En git, operant_host.py es 100644 (no ejecutable): Chrome no lo puede
+    // lanzar directamente. Se genera un wrapper ejecutable en el perfil.
+    const wrapper = path.join(userDataDir, "operant-reference-host.sh");
+    fs.writeFileSync(wrapper, `#!/bin/sh\nexec python3 ${JSON.stringify(hostPy)} "$@"\n`, { mode: 0o755 });
+    hostPath = wrapper;
+  }
+  const dir = path.join(userDataDir, "NativeMessagingHosts");
+  fs.mkdirSync(dir, { recursive: true });
+  const manifest = {
+    name: "com.operant.native_host",
+    description: "Operant native host (reference Python host, registered by the --strict harness)",
+    path: hostPath,
+    type: "stdio",
+    allowed_origins: [`chrome-extension://${keyInfo.extensionId}/`],
+  };
+  fs.writeFileSync(path.join(dir, "com.operant.native_host.json"), JSON.stringify(manifest, null, 2));
+  console.log(`[--strict] host Python de referencia registrado en el perfil efímero (${hostPath})`);
+}
+
 // ---------- runner ----------
 async function runCase(browser, sw, c) {
   const page = await browser.newPage();
@@ -144,7 +161,7 @@ async function runCase(browser, sw, c) {
 
     let tabId = await findTabId(
       sw,
-      c.kind === "local" ? "localhost:8765" : new URL(url).hostname
+      c.kind === "local" ? FIXTURE_HOST : new URL(url).hostname
     );
     record.tabId = tabId;
 
@@ -161,7 +178,7 @@ async function runCase(browser, sw, c) {
       await sleep(1500);
       tabId = await findTabId(
         sw,
-        c.kind === "local" ? "localhost:8765" : new URL(url).hostname
+        c.kind === "local" ? FIXTURE_HOST : new URL(url).hostname
       );
       record.tabId = tabId;
     }
@@ -463,13 +480,19 @@ const cases = [
       const answeredAtAll = !!(status && status.checkedAt > 0);
       const protocol = status?.protocol ?? null;
       const hostVersion = status?.host ?? null;
-      const supportsV2 = protocol === 2;
+      // El campo `protocol` de nativeStatus lo persiste el SW al recibir el
+      // pong (negociado desde `protocols`). Exigir 1|2 cuando hay pong es una
+      // aserción real sobre la respuesta del host; la anterior
+      // (`!supportsV2 || protocol === 2` con supportsV2 := protocol === 2) era
+      // una tautología que pasaba siempre.
+      const protocolOk = protocol === 1 || protocol === 2;
 
       // `record` no es alcanzable desde check(): lo construye runCase. La
       // información se deja en variables de módulo y extraNotes la lee.
       lastHostProtocol = protocol;
       lastHostVersion = hostVersion;
       lastHostElapsedMs = elapsed;
+      lastHostResponded = responded;
 
       const how = !answeredAtAll
         ? `el host no respondió en ${BUDGET_MS / 1000} s`
@@ -488,18 +511,30 @@ const cases = [
           !responded || !!(status.tools && (status.tools.ffmpeg || status.tools["yt-dlp"] || status.tools.ytDlp)),
           `el pong incluye el estado de las herramientas`
         ),
-        // Con un host que declara v2, la extensión TIENE que haber subido a v2.
-        // Si se queda en v1 mientras el host la soporta, el handshake está roto y
-        // los mensajes pierden su id de correlación en silencio.
-        expect(
-          !supportsV2 || protocol === 2,
-          `la extensión negocia v2 con un host que la soporta (negociado=${protocol ?? "null"})`
-        ),
+        // Aserción real sobre el pong: si el host ha respondido, el SW debe
+        // haber persistido un protocolo negociado (1 o 2) derivado de su
+        // `protocols`. En --strict (CI) además se EXIGE host instalado con
+        // pong: sin host no hay contrato que verificar y el caso no puede
+        // pasar en silencio. En modo no-estricto, sin host solo se comprueba
+        // la desconexión limpia, y las notas lo dicen explícitamente.
+        STRICT
+          ? expect(
+              responded && protocolOk,
+              `[--strict] host instalado con pong y protocolo negociado 1|2 (installed=${responded}, protocol=${protocol ?? "null"})`
+            )
+          : expect(
+              !responded || protocolOk,
+              responded
+                ? `el pong trae el campo de protocolo negociado (protocol=${protocol})`
+                : `host ausente: pong NO verificado, solo desconexión limpia (mode no-estricto)`
+            ),
       ];
     },
     extraNotes(items, record) {
       const notes = [
-        "Contrato verificado: el service worker obtiene pong del host, o bien el host no está instalado y lo dice. Lo que no sería correcto es colgarse.",
+        lastHostResponded
+          ? "Contrato verificado con pong real: el service worker negoció protocolo con el host."
+          : "PONG NO VERIFICADO: sin host instalado solo se ha comprobado la desconexión limpia (en --strict este caso FALLA).",
         "Si el host está instalado y registrado, la respuesta debe ser pong{tools} con ffmpeg y yt-dlp detectados. Si no lo está, debe desconectar limpio.",
         "Este caso es el que detecta que el registro de Native Messaging quedó con un extension ID que ya no existe: en ese caso el host responde igual, pero allowed_origins no incluye el origen de la extensión y connectNative falla.",
         "Se usa la conexión real del service worker en lugar de abrir un segundo `connectNative` desde el harness: dos procesos host compitiendo, más el escaneo de Defender de Windows en el primer arranque, hacían el caso intermitente.",
@@ -524,6 +559,7 @@ const recordHolder = { stored: null };
 let lastHostProtocol = null;
 let lastHostVersion = null;
 let lastHostElapsedMs = null;
+let lastHostResponded = false;
 
 // ---------- casos publicos (requieren red, resultados honestos) ----------
 const publicCases = [
@@ -628,10 +664,14 @@ const publicCases = [
   const { executablePath: exe, note } = await resolveChrome();
   console.log("Navegador:", note);
 
-  startFixtures(8765);
-  await sleep(500);
+  const fixturePort = await pickFreePort();
+  FIXTURE = `http://localhost:${fixturePort}`;
+  FIXTURE_HOST = `localhost:${fixturePort}`;
+  startFixtures(fixturePort);
+  await waitForHttp(FIXTURE + "/gallery.html");
 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "operant-verify-"));
+  if (STRICT) registerReferenceHost(userDataDir);
 
   async function launch(headless) {
     return puppeteer.launch({

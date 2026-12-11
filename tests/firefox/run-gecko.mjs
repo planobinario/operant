@@ -32,17 +32,18 @@
 // REQUISITOS
 // -----------
 // Un binario de Firefox. Se busca, por orden:
-//   $FIREFOX_PATH, $PLAYWRIGHT_BROWSERS_PATH/firefox-*/firefox/firefox.exe,
-//   Firefox del sistema en Program Files.
+//   $FIREFOX_EXE (la que usa la CI), $FIREFOX_PATH (compat),
+//   `firefox` en el PATH, Firefox del sistema en Program Files (Windows) y
+//   $PLAYWRIGHT_BROWSERS_PATH/firefox-*/firefox/firefox[.exe].
 //
-// Con `--playwright` descarga el Firefox de Playwright al directorio temporal
-// (usuario, sin elevación) y lo usa. Es la vía que funciona en máquinas donde
-// el instalador de Firefox está bloqueado por política.
+// Con `--playwright` descarga el Firefox de Playwright (versión PINNEADA en
+// PLAYWRIGHT_VERSION, nada de @latest flotante) al directorio temporal
+// (usuario, sin elevación) y lo usa.
 //
 // Uso:
 //   node tests/firefox/run-gecko.mjs
 //   node tests/firefox/run-gecko.mjs --playwright
-//   FIREFOX_PATH=/ruta/a/firefox.exe node tests/firefox/run-gecko.mjs
+//   FIREFOX_EXE=/ruta/a/firefox node tests/firefox/run-gecko.mjs
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -62,24 +63,51 @@ const GECKO_ID = "operant@operant.dev";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function findFirefox() {
-  if (process.env.FIREFOX_PATH && existsSync(process.env.FIREFOX_PATH)) {
-    return process.env.FIREFOX_PATH;
+// `npx` no es ejecutable directo en Windows sin la extensión .cmd.
+const NPX = process.platform === "win32" ? "npx.cmd" : "npx";
+// Playwright pinneado: `@latest` descargaría un Firefox distinto en cada
+// ejecución (y la CI usa FIREFOX_EXE de todos modos).
+const PLAYWRIGHT_VERSION = "1.49.1";
+const FIREFOX_BIN_NAMES = ["firefox.exe", "firefox"];
+
+function firefoxIn(base) {
+  if (!existsSync(base)) return null;
+  for (const d of readdirSync(base).sort()) {
+    if (!d.startsWith("firefox-")) continue;
+    for (const name of FIREFOX_BIN_NAMES) {
+      const p = join(base, d, "firefox", name);
+      if (existsSync(p)) return p;
+    }
   }
+  return null;
+}
+
+function firefoxOnPath() {
+  const probe = spawnSync(process.platform === "win32" ? "where" : "which", ["firefox"], { encoding: "utf8" });
+  if (probe.status !== 0 || !probe.stdout) return null;
+  const first = probe.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+  return first && existsSync(first) ? first : null;
+}
+
+function findFirefox() {
+  // 1) La variable de la CI y la histórica, en este orden.
+  for (const envName of ["FIREFOX_EXE", "FIREFOX_PATH"]) {
+    if (process.env[envName] && existsSync(process.env[envName])) return process.env[envName];
+  }
+  // 2) PATH (Linux/macOS/Windows con Firefox instalado "normal").
+  const onPath = firefoxOnPath();
+  if (onPath) return onPath;
+  // 3) Instalación del sistema en Windows.
   const sys = [
     join(process.env.ProgramFiles || "C:\\Program Files", "Mozilla Firefox", "firefox.exe"),
     join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Mozilla Firefox", "firefox.exe"),
     join(process.env.LOCALAPPDATA || "", "Mozilla Firefox", "firefox.exe"),
   ];
   for (const p of sys) if (existsSync(p)) return p;
-
-  const base = process.env.PLAYWRIGHT_BROWSERS_PATH;
-  if (base && existsSync(base)) {
-    for (const d of readdirSync(base)) {
-      if (!d.startsWith("firefox-")) continue;
-      const p = join(base, d, "firefox", "firefox.exe");
-      if (existsSync(p)) return p;
-    }
+  // 4) Caché de Playwright, si existe.
+  if (process.env.PLAYWRIGHT_BROWSERS_PATH) {
+    const inCache = firefoxIn(process.env.PLAYWRIGHT_BROWSERS_PATH);
+    if (inCache) return inCache;
   }
   return null;
 }
@@ -88,7 +116,7 @@ async function installPlaywrightFirefox() {
   const dir = join(tmpdir(), "operant-pw-browsers");
   mkdirSync(dir, { recursive: true });
   console.log("Descargando Firefox de Playwright (una sola vez)…");
-  const r = spawnSync("npx", ["--yes", "playwright@latest", "install", "firefox"], {
+  const r = spawnSync(NPX, ["--yes", `playwright@${PLAYWRIGHT_VERSION}`, "install", "firefox"], {
     cwd: ROOT,
     encoding: "utf8",
     env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: dir },
@@ -103,13 +131,7 @@ async function installPlaywrightFirefox() {
 }
 
 function findFirefoxIn(base) {
-  if (!existsSync(base)) return null;
-  for (const d of readdirSync(base)) {
-    if (!d.startsWith("firefox-")) continue;
-    const p = join(base, d, "firefox", "firefox.exe");
-    if (existsSync(p)) return p;
-  }
-  return null;
+  return firefoxIn(base);
 }
 
 // --- preparacion -------------------------------------------------------------------
@@ -132,7 +154,7 @@ if (!firefox) {
       "  · descargarlo con Playwright, sin elevación:",
       "      node tests/firefox/run-gecko.mjs --playwright",
       "  · indicar la ruta:",
-      "      $env:FIREFOX_PATH = 'C:\\ruta\\firefox.exe'",
+      "      FIREFOX_EXE=/ruta/a/firefox node tests/firefox/run-gecko.mjs",
     ].join("\n")
   );
   process.exit(2);
@@ -145,7 +167,7 @@ console.log(`Paquete: ${DIST}\n`);
 
 const logFile = join(mkdtempSync(join(tmpdir(), "operant-gecko-")), "web-ext.log");
 const child = spawn(
-  "npx.cmd",
+  NPX,
   [
     "web-ext",
     "run",
@@ -216,6 +238,15 @@ if (!installed) {
 
 const installedId = /installTemporaryAddon:.*?"id":"([^"]+)"/.exec(log)?.[1];
 if (installed) {
+  // Sin id capturado no hay veredicto posible: antes se pasaba en silencio si
+  // el regex no casaba, que es justo el fallo que este punto existe para cazar.
+  if (!installedId) {
+    failures.push(
+      `No se capturó el id del add-on ("installTemporaryAddon" sin id legible en la salida de web-ext).\n` +
+        `Sin id no se puede comprobar que lo instalado es ${GECKO_ID}. Últimas líneas:\n` +
+        log.split(/\r?\n/).slice(-15).join("\n")
+    );
+  }
   if (installedId && installedId !== GECKO_ID) {
     failures.push(
       `El add-on se instaló con id "${installedId}" y el manifest declara "${GECKO_ID}".\n` +
@@ -244,10 +275,20 @@ const OUR_FILES = [
   "dl-indicator.js",
   "recorder-main.js",
 ];
-const jsErrors = log
-  .split(/\r?\n/)
-  .filter((l) => /JavaScript error|JS error|uncaught/i.test(l))
-  .filter((l) => OUR_FILES.some((f) => l.includes(f)));
+// Firefox reparte el error en varias líneas (cabecera con el marcador, el
+// fichero en la línea siguiente o dos después). Mirar solo la línea del
+// marcador dejaba pasar errores reales cuyos ficheros iban en la línea de
+// al lado. Se mira una ventana de la línea del error y las dos siguientes.
+const logLines = log.split(/\r?\n/);
+const jsErrorBlocks = [];
+for (let i = 0; i < logLines.length; i++) {
+  if (!/JavaScript error|JS error|uncaught|ReferenceError|TypeError|SyntaxError/i.test(logLines[i])) continue;
+  const block = logLines.slice(i, i + 3).join(" ");
+  if (OUR_FILES.some((f) => block.includes(f))) {
+    jsErrorBlocks.push(logLines.slice(i, i + 3).join("\n"));
+  }
+}
+const jsErrors = jsErrorBlocks.flatMap((b) => b.split("\n"));
 if (jsErrors.length) {
   failures.push(
     "Gecko registró errores de JavaScript en ficheros del paquete:\n" +

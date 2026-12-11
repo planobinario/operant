@@ -643,3 +643,52 @@ describe("Constantes exportadas", () => {
     assert.ok(!OperantMedia.DIRECT_VIDEO.has("m4s"), "m4s no es descargable por sí solo");
   });
 });
+
+// --- Sincronía classify.js (content script) ↔ media-core (SW/panel) ---
+// classify.js es una copia deliberada para el mundo clásico del content
+// script, que no puede importar el ES module media-core.js. Este test es la
+// guarda anti-deriva: un corpus que recorre cada rama debe dar idéntico
+// resultado en ambas implementaciones.
+describe("classify.js (content) sincronizado con media-core", () => {
+  test("mismo classifyExt/extOf sobre un corpus amplio", async () => {
+    const vm = await import("node:vm");
+    const fs = await import("node:fs");
+    const url = new URL("../../src/shared/classify.js", import.meta.url);
+    const sandbox = { console, URL, URLSearchParams };
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(url, "utf8"), sandbox, { filename: "classify.js" });
+    const C = sandbox.OperantClassify;
+    assert.ok(C, "classify.js debe exponer OperantClassify");
+    const corpus = [
+      "https://cdn.example.com/a/foto.JPG",
+      "https://cdn.example.com/a/clip.mp4?token=abc",
+      "https://cdn.example.com/watch?v=1&poster=https://x/p.png",
+      "https://cdn.example.com/seg.ts",
+      "https://cdn.example.com/src/app.ts",
+      "https://cdn.example.com/lib/util.ts?type=typescript",
+      "https://cdn.example.com/stream.m3u8",
+      "https://cdn.example.com/movie.mpd",
+      "https://cdn.example.com/song.mp3?fm=mp3",
+      "https://cdn.example.com/file.pdf",
+      "https://cdn.example.com/archive.tar.gz",
+      "https://cdn.example.com/noext?format=webp",
+      "https://cdn.example.com/img?format=png&w=800",
+      "https://cdn.example.com/image?f=avif",
+      "https://cdn.example.com/a/photo.heic",
+      "https://cdn.example.com/a/photo.jxl",
+      "https://cdn.example.com/track.flac",
+      "https://cdn.example.com/doc.docx",
+      "https://cdn.example.com/unknown.bin",
+      "https://cdn.example.com/",
+      "not a url",
+      "",
+      "https://cdn.example.com/%C3%A1rbol/foto.png",
+      "https://cdn.example.com/video.mp4#t=10",
+    ];
+    for (const u of corpus) {
+      assert.equal(C.classifyExt(u), classifyExt(u), `classifyExt diverge para ${u}`);
+      assert.equal(C.extOf(u), extOf(u), `extOf diverge para ${u}`);
+    }
+  });
+});

@@ -62,7 +62,16 @@ const RS = RUST_FILES.map((f) => {
   return cut === -1 ? text : text.slice(0, cut);
 }).join("\n");
 
-const ALL = JS + "\n" + RS;
+// El host Python de referencia también es código que afirma PRIVACY.md §5
+// ("el host no lee tu perfil"): entra en los mismos escaneos que el Rust —
+// telemetría (insensible a mayúsculas), rutas de perfil, herramientas de
+// credenciales y destinos de red. Sus destinos actuales (github.com para
+// yt-dlp/BtbN y www.gyan.dev para ffmpeg) ya están documentados en §4/§5.
+const PY_PATH = resolve(ROOT, "native-host/operant_host.py");
+const PY = existsSync(PY_PATH) ? readFileSync(PY_PATH, "utf8") : "";
+const HOST_CODE = RS + "\n" + PY;
+
+const ALL = JS + "\n" + RS + "\n" + PY;
 const manifest = JSON.parse(read("src/manifest.json"));
 
 describe("PRIVACY.md 1 - no se recoge ni se transmite nada", () => {
@@ -91,8 +100,12 @@ describe("PRIVACY.md 1 - no se recoge ni se transmite nada", () => {
       "webVitals",
     ];
     for (const token of forbidden) {
+      // Insensible a mayúsculas y escapando el token como regex literal
+      // (hay tokens con `(`): un SDK nuevo no se libra cambiando `Sentry` por
+      // `sentry`, ni el host Python (`urllib` + un token) quedaba fuera.
+      const re = new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
       assert.ok(
-        !ALL.includes(token),
+        !re.test(ALL),
         `aparece "${token}" en el codigo: eso es telemetria y PRIVACY.md 1 afirma que no hay`
       );
     }
@@ -105,13 +118,41 @@ describe("PRIVACY.md 1 - no se recoge ni se transmite nada", () => {
       destinos.add(m[1].replace(/^https?:\/\//i, "").toLowerCase());
     }
     // B) Constantes de URL en el host nativo (descarga de herramientas).
+    //    Se exige aspecto de host real (dominio con TLD, IP o localhost):
+    //    un comentario con un ejemplo `https://user:pass@…` no es un destino,
+    //    y capturarlo como host "user" era un falso positivo. Los destinos
+    //    reales del host (github.com, www.gyan.dev) son dominios con TLD.
+    const esHostReal = (h) =>
+      /\.[a-z]{2,}$/.test(h) || h === "localhost" || /^\d{1,3}(\.\d{1,3}){3}$/.test(h);
     for (const m of RS.matchAll(/https:\/\/([a-z0-9.-]+)/gi)) {
-      destinos.add(m[1].toLowerCase());
+      const h = m[1].toLowerCase();
+      if (esHostReal(h)) destinos.add(h);
     }
     // C) Busqueda inversa: al pulsar un boton se envia la URL de la imagen a un
     //    tercero. Divulgan contenido del usuario, asi que tambien cuentan.
     for (const m of JS.matchAll(/https:\/\/([a-z0-9.-]+)\/(?:uploadbyurl|images\/search|search\.php|\?url=)/gi)) {
       destinos.add(m[1].toLowerCase());
+    }
+
+    // D) Otras vias de salida en JS: XHR open(), WebSocket(), sendBeacon(),
+    //    asignaciones a Image.src y plantillas-literales que empiezan por
+    //    https:// (URLs de embed/miniatura/oEmbed construidas en el panel).
+    //    Un destino nuevo por cualquiera de estas vias tiene que documentarse
+    //    en PRIVACY.md 4 igual que uno por fetch(). El host de plantilla
+    //    exige un punto (dominio real): descarta ejemplos en comentarios
+    //    tipo `https://cdn/...` o `https://k/...`.
+    const hostDe = (u) => u.replace(/^https?:\/\//i, "").split(/[/?#]/)[0].toLowerCase();
+    for (const m of JS.matchAll(/\.open\(\s*["'`](https?:\/\/[a-z0-9.-]+)/gi)) destinos.add(hostDe(m[1]));
+    for (const m of JS.matchAll(/WebSocket\(\s*["'`](wss?:\/\/[a-z0-9.-]+)/gi)) destinos.add(hostDe(m[1]));
+    for (const m of JS.matchAll(/sendBeacon\(\s*["'`](https?:\/\/[a-z0-9.-]+)/gi)) destinos.add(hostDe(m[1]));
+    for (const m of JS.matchAll(/\.src\s*=\s*["'`](https?:\/\/[a-z0-9.-]+)/gi)) destinos.add(hostDe(m[1]));
+    for (const m of JS.matchAll(/\.src\s*=\s*`(https?:\/\/[a-z0-9.-]+\.[a-z]{2,})/gi)) destinos.add(hostDe(m[1]));
+    for (const m of JS.matchAll(/`(https?:\/\/[a-z0-9.-]+\.[a-z]{2,})/gi)) destinos.add(hostDe(m[1]));
+    // E) Destinos del host Python (mismo criterio que el Rust en B): URLs
+    //    literales de descarga de herramientas.
+    for (const m of PY.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)) {
+      const h = m[1].toLowerCase();
+      if (esHostReal(h)) destinos.add(h);
     }
 
     // Documentados en PRIVACY.md 4 y 5. Anadir un destino obliga a documentarlo
@@ -126,6 +167,15 @@ describe("PRIVACY.md 1 - no se recoge ni se transmite nada", () => {
       "tineye.com",
       "iqdb.org",
       "trace.moe",
+      // Metadatos/miniaturas de embeds, solo al abrir o previsualizar un embed
+      // ya detectado en la página (ver PRIVACY.md 4.1): oEmbed + miniaturas y
+      // URLs de iframe de reproductor, construidos como plantillas.
+      "www.youtube.com", // oEmbed de YouTube (fetchEmbedMeta)
+      "i.ytimg.com", // miniaturas de YouTube <img>
+      "www.youtube-nocookie.com", // iframe del reproductor de YouTube
+      "vimeo.com", // oEmbed de Vimeo
+      "player.vimeo.com", // iframe del reproductor de Vimeo
+      "www.dailymotion.com", // oEmbed, miniatura e iframe de Dailymotion
     ]);
     const inesperados = [...destinos].filter((h) => !DOCUMENTADOS.has(h)).sort();
     assert.deepEqual(
@@ -165,7 +215,7 @@ describe("PRIVACY.md 5 - el host no toca tu perfil del navegador", () => {
     ];
     for (const token of forbidden) {
       assert.ok(
-        !RS.includes(token),
+        !HOST_CODE.includes(token),
         `el host referencia "${token}": el documento afirma que no lee el perfil del navegador`
       );
     }
@@ -173,7 +223,7 @@ describe("PRIVACY.md 5 - el host no toca tu perfil del navegador", () => {
 
   test("no se invoca a nada que extraiga credenciales", () => {
     for (const token of ["--cookies-from-browser", "--load-info-json", "extract_cookies", "cookiejar"]) {
-      assert.ok(!RS.includes(token), `el host usa "${token}"`);
+      assert.ok(!HOST_CODE.includes(token), `el host usa "${token}"`);
     }
   });
 });
@@ -232,6 +282,7 @@ describe("PRIVACY.md 2 - los datos guardados son los documentados", () => {
     const DOCUMENTADAS = new Set([
       "autoDetect",
       "dlConcurrency",
+      "dlJobsRegistry",
       "history",
       "nativeStatus",
       "overlayEnabled",
@@ -243,6 +294,27 @@ describe("PRIVACY.md 2 - los datos guardados son los documentados", () => {
     ]);
     const extra = [...claves].filter((k) => !DOCUMENTADAS.has(k));
     assert.deepEqual(extra, [], `claves de storage.local no documentadas en PRIVACY.md 2: ${extra.join(", ")}`);
+  });
+
+  test("las claves de storage.session son las documentadas (tab_<id> por pestaña)", () => {
+    assert.ok(/storage\.session\.set\(/.test(JS), "no se ha detectado ningún storage.session.set: el extractor estaría roto");
+    // Claves literales: hoy no hay ninguna (todo va por tab_<id> calculado).
+    const literales = new Set();
+    for (const m of JS.matchAll(/storage\.session\.set\(\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g)) {
+      literales.add(m[1]);
+    }
+    const DOCUMENTADAS_SESSION = new Set([]);
+    const extra = [...literales].filter((k) => !DOCUMENTADAS_SESSION.has(k));
+    assert.deepEqual(extra, [], `claves literales de storage.session no documentadas en PRIVACY.md 2: ${extra.join(", ")}`);
+    // Clave calculada: solo se acepta la forma documentada, `tab_<tabId>`
+    // producida por keyFor() en background.js y consumida por el panel como
+    // estado por pestaña (se borra al cerrar el navegador).
+    if (/storage\.session\.set\(\{\s*\[keyFor\(/.test(JS)) {
+      assert.ok(
+        /function keyFor\([^)]*\)\s*\{\s*return `tab_/.test(JS),
+        "storage.session usa keyFor() pero keyFor ya no produce claves tab_<id>: actualiza PRIVACY.md 2 y este test"
+      );
+    }
   });
 
   test("el historial esta acotado", () => {

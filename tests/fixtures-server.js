@@ -2,12 +2,15 @@
 // Sirve páginas, CSS, media (mp4/webm/mp3/m3u8/ts) y genera PNGs al vuelo.
 // Uso: node tests/fixtures-server.js [puerto]   (por defecto 8765)
 
-const http = require("http");
-const fs = require("fs");
-const path = require("path");
-const zlib = require("zlib");
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "fixtures");
+const VENDOR_DIR = path.join(__dirname, "..", "src", "vendor");
 
 const TINY_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -85,6 +88,7 @@ const TYPES = {
   ".webm": "video/webm",
   ".mp3": "audio/mpeg",
   ".m3u8": "application/vnd.apple.mpegurl",
+  ".mpd": "application/dash+xml",
   ".ts": "video/mp2t",
   ".pdf": "application/pdf",
   ".zip": "application/zip",
@@ -124,10 +128,28 @@ function bigStream(mb) {
   };
 }
 
-function start(port = 8765) {
+export function start(port = Number(process.env.PORT) || 8765) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
     const p = url.pathname;
+
+    // Librerías vendorizadas de la extensión (hls.js/dash.js): los fixtures NO
+    // cargan CDN flotantes (hermético y determinista también sin red).
+    if (p === "/vendor/hls.min.js" || p === "/vendor/dash.all.min.js") {
+      const file = path.join(VENDOR_DIR, path.basename(p));
+      if (fs.existsSync(file)) {
+        res.writeHead(200, {
+          "Content-Type": "text/javascript",
+          "Content-Length": fs.statSync(file).size,
+          "Cache-Control": "no-store",
+        });
+        fs.createReadStream(file).pipe(res);
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("vendor no encontrado: " + p);
+      return;
+    }
 
     // Fotos con gradiente real (evidencia visual): /img/g/<ancho>/<alto>/<semilla>
     const g = /^\/img\/g\/(\d{2,4})\/(\d{2,4})\/(\d+)$/.exec(p);
@@ -189,7 +211,7 @@ function start(port = 8765) {
     if (p === "/video-protected.mp4") {
       const file = path.join(ROOT, "media", "sample.mp4");
       const ref = req.headers.referer || "";
-      if (!ref.startsWith("http://localhost:8765")) {
+      if (!/^https?:\/\/localhost:\d+\//.test(ref)) {
         res.writeHead(403, { "Content-Type": "text/html" });
         res.end("<!DOCTYPE html>bloqueado: falta referer</html>");
         return;
@@ -206,7 +228,7 @@ function start(port = 8765) {
     if (pbig) {
       const s = bigStream(Math.min(2000, Number(pbig[1])));
       const ref = req.headers.referer || "";
-      if (!ref.startsWith("http://localhost:8765")) {
+      if (!/^https?:\/\/localhost:\d+\//.test(ref)) {
         res.writeHead(403, { "Content-Type": "text/html" });
         res.end("<!DOCTYPE html>bloqueado: falta referer</html>");
         return;
@@ -392,8 +414,6 @@ function start(port = 8765) {
   return server;
 }
 
-if (require.main === module) {
-  start(Number(process.argv[2]) || 8765);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  start(Number(process.argv[2]) || Number(process.env.PORT) || 8765);
 }
-
-module.exports = { start };

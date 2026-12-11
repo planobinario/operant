@@ -18,20 +18,23 @@
 // los directorios, o si una traducción de Firefox deja de aplicarse, falla aquí
 // y no en la tienda.
 //
-// Requiere `npm run build && npm run build:firefox` antes. Si los zips no
-// existen, los tests se saltan con un motivo explícito en lugar de fallar en
-// silencio: en un clon sin construituras previas no hay nada queistribution
-// verificar, y eso no es un defecto del código.
+// Los builds NO son un requisito previo que el lector deba recordar: si los
+// zips no existen, `before()` los construye (`npm run build` +
+// `build:firefox`) y un fallo de build es un FALLO del test. Saltarse la
+// verificación en silencio dejaba `npm test` verde sin comprobar ningún
+// paquete, que era exactamente el bug que este fichero existe para cazar.
 
 import { test, describe, before } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const ARTIFACTS = resolve(ROOT, "web-ext-artifacts");
+const PKG_VERSION = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8")).version;
 
 // Un ZIP es un contenedor simple: el índice central es la lista de entradas con
 // su offset, y cada entrada tiene su cabecera local con el tamaño real del
@@ -92,37 +95,51 @@ function manifestOf(zipPath) {
 
 function zipIn(dir) {
   if (!existsSync(dir)) return null;
-  const zips = readdirSync(dir).filter((f) => f.endsWith(".zip"));
-  if (!zips.length) return null;
-  return resolve(dir, zips[0]);
+  // Determinista (nada de `[0]` arbitrario): solo el zip de la versión de
+  // package.json, y si hubiera varios, el más reciente por mtime (empate:
+  // orden alfabético). Un zip de otra versión NO cuenta como build válido.
+  const suffix = `${PKG_VERSION}.zip`;
+  const zips = readdirSync(dir)
+    .filter((f) => f.endsWith(suffix))
+    .map((f) => resolve(dir, f))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs || a.localeCompare(b));
+  return zips.length ? zips[0] : null;
 }
 
 const chromiumZip = () => zipIn(resolve(ARTIFACTS, "chromium"));
 const firefoxZip = () => zipIn(resolve(ARTIFACTS, "firefox"));
 
-const built = chromiumZip() && firefoxZip();
+const hasBuilds = () => !!(chromiumZip() && firefoxZip());
+
+// Sin builds previos NO se salta nada (eso era vacuidad: `npm test` verde sin
+// verificar ningún paquete). Se construyen aquí; si el build falla, el hook
+// lanza y toda la suite falla, que es el comportamiento honesto.
+function ensureBuilds() {
+  if (hasBuilds()) return;
+  const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+  console.log("[packaging] sin builds: ejecutando `npm run build && npm run build:firefox`…");
+  execFileSync(npmCmd, ["run", "build"], { cwd: ROOT, stdio: "inherit" });
+  execFileSync(npmCmd, ["run", "build:firefox"], { cwd: ROOT, stdio: "inherit" });
+  assert.ok(hasBuilds(), "tras construir faltan los zips de Chromium/Firefox para la versión de package.json");
+}
 
 describe("paquetes distribuibles", () => {
   before(() => {
-    if (!built) {
-      console.log(
-        "[packaging] sin builds: se ejecuta `npm run build && npm run build:firefox` para verificar el contenido de los paquetes"
-      );
-    }
+    ensureBuilds();
   });
 
   test("Chromium y Firefox se empaquetan en directorios DISTINTOS", () => {
     // Esta es la aserción que habría atrapado la sobrescritura. Los dos
     // artefactos comparten nombre de fichero por diseño (nombre+versión), así
     // que la única forma de distinguirlos es el directorio.
-    if (!built) return;
+    assert.ok(chromiumZip() && firefoxZip(), "faltan los builds (before() debió construirlos)");
     assert.ok(chromiumZip(), "falta el paquete de Chromium (web-ext-artifacts/chromium/)");
     assert.ok(firefoxZip(), "falta el paquete de Firefox (web-ext-artifacts/firefox/)");
     assert.notEqual(chromiumZip(), firefoxZip(), "ambos paquetes apuntan al mismo fichero: uno sobrescribe al otro");
   });
 
   test("el paquete de Chromium conserva service_worker, side_panel y la clave", () => {
-    if (!built) return;
+    assert.ok(chromiumZip() && firefoxZip(), "faltan los builds (before() debió construirlos)");
     const m = manifestOf(chromiumZip());
     assert.equal(m.background.service_worker, "background.js");
     assert.equal(m.side_panel.default_path, "panel/panel.html");
@@ -131,7 +148,7 @@ describe("paquetes distribuibles", () => {
   });
 
   test("el paquete de Firefox usa background.scripts y sidebar_action, sin clave", () => {
-    if (!built) return;
+    assert.ok(chromiumZip() && firefoxZip(), "faltan los builds (before() debió construirlos)");
     const m = manifestOf(firefoxZip());
     assert.deepEqual(m.background.scripts, ["background.js"], "Gecko no tiene service workers");
     assert.equal(m.background.service_worker, undefined, "Firefox no soporta service_worker");
@@ -142,7 +159,7 @@ describe("paquetes distribuibles", () => {
   });
 
   test("ambos paquetes llevan la misma versión, y es la de package.json", () => {
-    if (!built) return;
+    assert.ok(chromiumZip() && firefoxZip(), "faltan los builds (before() debió construirlos)");
     const pkg = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
     assert.equal(manifestOf(chromiumZip()).version, pkg.version);
     assert.equal(manifestOf(firefoxZip()).version, pkg.version);
@@ -151,7 +168,7 @@ describe("paquetes distribuibles", () => {
   });
 
   test("ningún paquete incluye el ejecutable del host nativo", () => {
-    if (!built) return;
+    assert.ok(chromiumZip() && firefoxZip(), "faltan los builds (before() debió construirlos)");
     for (const z of [chromiumZip(), firefoxZip()]) {
       const { files } = readZip(z);
       const offenders = [...files.keys()].filter((n) => /\.(exe|dll|msi|so|dylib)$/i.test(n));
@@ -160,7 +177,7 @@ describe("paquetes distribuibles", () => {
   });
 
   test("ningún paquete incluye la clave privada ni material de secretos", () => {
-    if (!built) return;
+    assert.ok(chromiumZip() && firefoxZip(), "faltan los builds (before() debió construirlos)");
     for (const z of [chromiumZip(), firefoxZip()]) {
       const { files } = readZip(z);
       const marker = ["BEGIN", "PRIVATE KEY"].join(" ");
@@ -174,7 +191,7 @@ describe("paquetes distribuibles", () => {
   test("el paquete incluye el código que el motor necesita", () => {
     // Un build de Firefox que se olvidara de un fichero compartido fallaría en
     // runtime, no en el linter: el linter solo mira el manifest.
-    if (!built) return;
+    assert.ok(chromiumZip() && firefoxZip(), "faltan los builds (before() debió construirlos)");
     const required = [
       "manifest.json",
       "background.js",

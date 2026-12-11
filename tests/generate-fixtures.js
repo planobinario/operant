@@ -1,8 +1,11 @@
 // generate-fixtures.js — Genera las páginas de prueba locales para la verificación.
 // Uso: node tests/generate-fixtures.js   (escribe en tests/fixtures/)
 
-const fs = require("fs");
-const path = require("path");
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const FIX = path.join(__dirname, "fixtures");
 const PAGES = path.join(FIX, "pages");
@@ -176,7 +179,7 @@ const html = (title, body) =>
   const b = `
     <h1>HLS (hls.js)</h1>
     <video id="v" muted autoplay controls></video>
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+    <script src="/vendor/hls.min.js"></script>
     <script>
       if (Hls.isSupported()) {
         const h = new Hls();
@@ -193,12 +196,41 @@ const html = (title, body) =>
   const b = `
     <h1>DASH (dash.js)</h1>
     <video id="v" muted autoplay controls></video>
-    <script src="https://cdn.dashjs.org/latest/dash.all.min.js"></script>
+    <script src="/vendor/dash.all.min.js"></script>
     <script>
       const p = dashjs.MediaPlayer().create();
-      p.initialize(document.getElementById("v"), "https://dash.akamaized.net/akamai/bbb_30fps/bbb_30fps.mpd", true);
+      p.initialize(document.getElementById("v"), "/media/dash.mpd", true);
     </script>`;
   fs.writeFileSync(path.join(PAGES, "dash.html"), html("dash", b));
+}
+
+// ---------- media/dash.mpd: manifiesto DASH local mínimo y determinista ----------
+// Sin esto, dash.html dependía del manifiesto público de akamai (red externa,
+// no determinista). El SegmentList referencia seg000.ts, que ya es fixture.
+{
+  const mpd = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT10S" minBufferTime="PT1.5S" type="static" profiles="urn:mpeg:dash:profile:isoff-main:2011" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT0S">',
+    '  <Period id="0" start="PT0S">',
+    '    <AdaptationSet id="0" mimeType="video/mp4" codecs="avc1.42E01E" segmentAlignment="true">',
+    '      <SegmentList timescale="1" duration="10">',
+    '        <Initialization sourceURL="seg000.ts"/>',
+    '        <SegmentURL media="seg000.ts"/>',
+    "      </SegmentList>",
+    '      <Representation id="v1" bandwidth="800000" width="320" height="180"/>',
+    "    </AdaptationSet>",
+    '    <AdaptationSet id="1" mimeType="audio/mp4" codecs="mp4a.40.2" segmentAlignment="true">',
+    '      <SegmentList timescale="1" duration="10">',
+    '        <Initialization sourceURL="seg000.ts"/>',
+    '        <SegmentURL media="seg000.ts"/>',
+    "      </SegmentList>",
+    '      <Representation id="a1" bandwidth="128000"/>',
+    "    </AdaptationSet>",
+    "  </Period>",
+    "</MPD>",
+    "",
+  ].join("\n");
+  fs.writeFileSync(path.join(MEDIA, "dash.mpd"), mpd);
 }
 
 // ---------- css/bg.css ----------
