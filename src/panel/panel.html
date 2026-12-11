@@ -157,6 +157,14 @@
             <input id="fDomain" class="ctl domain" type="text" placeholder="dominio…" list="domainList" autocomplete="off" spellcheck="false" />
             <datalist id="domainList"></datalist>
           </div>
+          <div class="pop-field">
+            <label class="pop-field-label" for="fMinW">Ancho mín.</label>
+            <input id="fMinW" class="ctl" type="number" min="0" max="10000" step="10" value="0" placeholder="0 px" title="Ocultar imágenes más estrechas que esto (las de dimensiones desconocidas se quedan)" />
+          </div>
+          <div class="pop-field">
+            <label class="pop-field-label" for="fMinH">Alto mín.</label>
+            <input id="fMinH" class="ctl" type="number" min="0" max="10000" step="10" value="0" placeholder="0 px" title="Ocultar imágenes más bajas que esto (las de dimensiones desconocidas se quedan)" />
+          </div>
         </div>
       </div>
       <div class="pop-section row">

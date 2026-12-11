@@ -129,6 +129,8 @@ const search = document.getElementById("search");
 const fMinSize = document.getElementById("fMinSize");
 const fExt = document.getElementById("fExt");
 const fDomain = document.getElementById("fDomain");
+const fMinW = document.getElementById("fMinW");
+const fMinH = document.getElementById("fMinH");
 const domainList = document.getElementById("domainList");
 const layoutSel = document.getElementById("layoutSel");
 const counterText = document.getElementById("counterText");
@@ -201,6 +203,8 @@ const viewPrefs = {
   fMinSize: "0",
   fExt: "",
   fDomain: "",
+  fMinW: "0",
+  fMinH: "0",
   // Interacción de descarga en las cards: "click" (hover revela, click ejecuta,
   // por defecto — patrón estándar) | "hold" (hover sostenido ~700ms dispara).
   hoverDl: "click",
@@ -387,6 +391,8 @@ function previewTier(it, includeSmall = true) {
 function sortedItems() {
   const q = search.value.trim().toLowerCase();
   const minKb = Number(fMinSize.value || 0) || 0;
+  const minW = Number(fMinW.value || 0) || 0;
+  const minH = Number(fMinH.value || 0) || 0;
   const ext = fExt.value;
   const domain = fDomain.value.trim().toLowerCase();
 
@@ -405,6 +411,10 @@ function sortedItems() {
     const sizeKnown = it.sizeKB !== null && it.sizeKB !== undefined;
     if (sizeKnown && minKb > 0 && it.sizeKB < minKb) return false;
     if (sizeKnown && viewPrefs.hideSmall && it.sizeKB > 0 && it.sizeKB < 10) return false;
+    // Dimensiones desconocidas NUNCA excluyen (misma filosofía que el tamaño
+    // desconocido): solo se oculta lo que se sabe más pequeño que el mínimo.
+    if (minW > 0 && it.w && it.w < minW) return false;
+    if (minH > 0 && it.h && it.h < minH) return false;
     if (ext && it.ext !== ext) return false;
     if (domain && !it.domain.includes(domain)) return false;
     if (q && !itemName(it).toLowerCase().includes(q) && !it.url.toLowerCase().includes(q)) return false;
@@ -472,6 +482,8 @@ function hasActiveFilters() {
       fDomain.value.trim() ||
       fExt.value !== "" ||
       (Number(fMinSize.value || 0) || 0) > 0 ||
+      (Number(fMinW.value || 0) || 0) > 0 ||
+      (Number(fMinH.value || 0) || 0) > 0 ||
       viewPrefs.hideSmall
   );
 }
@@ -2735,6 +2747,8 @@ function clearFilters() {
   fMinSize.value = "0";
   fExt.value = "";
   fDomain.value = "";
+  fMinW.value = "0";
+  fMinH.value = "0";
   viewPrefs.hideSmall = false;
   chkHideSmall.checked = false;
   saveViewPrefs();
@@ -2750,6 +2764,8 @@ async function saveViewPrefs() {
   viewPrefs.fMinSize = fMinSize.value;
   viewPrefs.fExt = fExt.value;
   viewPrefs.fDomain = fDomain.value;
+  viewPrefs.fMinW = fMinW.value;
+  viewPrefs.fMinH = fMinH.value;
   try {
     await chrome.storage.local.set({ viewPrefs });
   } catch {
@@ -2777,6 +2793,8 @@ async function loadViewPrefs() {
   chkDupes.checked = viewPrefs.dupes !== false;
   fMinSize.value = viewPrefs.fMinSize || "0";
   fDomain.value = viewPrefs.fDomain || "";
+  fMinW.value = viewPrefs.fMinW || "0";
+  fMinH.value = viewPrefs.fMinH || "0";
   if (TABS.includes(viewPrefs.tab)) state.tab = viewPrefs.tab;
   document.querySelectorAll(".tab").forEach((b) => {
     const on = b.dataset.tab === state.tab;
@@ -4958,7 +4976,7 @@ btnYtdl.addEventListener("click", () => {
 });
 btnYtdl.hidden = true;
 
-for (const el of [search, fMinSize, fExt, fDomain]) {
+for (const el of [search, fMinSize, fExt, fDomain, fMinW, fMinH]) {
   el.addEventListener("input", () => {
     clearTimeout(render._t);
     render._t = setTimeout(() => {
@@ -5513,6 +5531,8 @@ if (OPERANT_DEBUG_HOOKS) window.__operant = {
     if (opts.resetFilters) {
       search.value = "";
       fMinSize.value = "0";
+      fMinW.value = "0";
+      fMinH.value = "0";
       fExt.value = "";
       fDomain.value = "";
       viewPrefs.hideSmall = false;
