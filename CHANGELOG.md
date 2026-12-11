@@ -66,6 +66,13 @@ fechas son las de git; el detalle fino vive en el historial de commits.
   (se usaba sin existir), botón yt-dlp visible de verdad cuando hay
   companion, targets táctiles de 28px, y Cancelar/Quitar en el diálogo de
   descargas. Auditoría del panel: **50/50 PASS** (antes 48/50).
+- **Paridad con competidores (FetchV/ImageEye):** menú contextual
+  «Descargar con Operant» / «Abrir panel» / «Grabar pantalla»; filtros por
+  ancho/alto mínimos (las dimensiones desconocidas nunca excluyen);
+  streaming HLS a OPFS sin cargar el stream en RAM (acotado por ventana de
+  concurrencia, no por tamaño); y grabación de pantalla de la pestaña
+  (`tabCapture`+`activeTab` opcionales) como fallback cuando no hay stream,
+  con entrega como trabajo más de la cola.
 - **Host nativo (Rust y Python):** timeouts con kill en subprocesos, ping
   asíncrono con caché, política de URLs (solo http/https, privadas
   bloqueadas salvo `OPERANT_ALLOW_PRIVATE=1`, metadata siempre), `--` y

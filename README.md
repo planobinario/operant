@@ -50,9 +50,10 @@ Incorpora un **Side Panel profesional** de alta densidad visual, descargas optim
 * **Auto-Gestión de `yt-dlp` y `ffmpeg`**: Detecta versiones instaladas en el sistema (PATH) o en su directorio aislado (`~/Operant/bin/`). Descarga, verifica y actualiza binarios oficiales de forma atómica y silenciosa.
 * **Procesado Multimedia de Alto Rendimiento**: Remux a MP4 sin pérdida, compresión H.264/AAC con CRF configurable, extracción de audio MP3 y reescalado de vídeo.
 
-### 6. Grabación de Buffers MSE en Tiempo Real
+### 6. Grabación en Tiempo Real (MSE + pantalla)
 * Captura los segmentos multimedia transmitidos por reproductores web modernos directamente desde el contexto de la página.
 * Transfiere los flujos al host nativo para su concatenación y empaquetado instantáneo con `ffmpeg` en `~/Downloads/Operant/`.
+* **Fallback de pantalla** (`tabCapture`, permiso opcional): cuando no hay stream ni buffers MSE accesibles, graba la pestaña tal cual se ve (`MediaRecorder` → fichero en streaming por OPFS) desde el botón de la cabecera o desde el menú contextual «Grabar pantalla de la pestaña».
 
 ---
 
