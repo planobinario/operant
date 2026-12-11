@@ -80,6 +80,16 @@ fechas son las de git; el detalle fino vive en el historial de commits.
   contigua, huecos resueltos al cerrar); y patrones de nombre con tokens
   `{name} {ext} {n} {domain} {title} {date} {w} {h}` aplicados solo al
   descargar, con el mismo saneador anti-traversal.
+- **Cierre de gaps de competidor:** UI del panel localizada es/en
+  (diccionario con paridad exigida por test, selector de idioma
+  persistido, ~110 claves estáticas y flujos dinámicos principales;
+  el reproductor también); DASH de una sola pista descargable en el
+  navegador con streaming ordenado a OPFS (el de audio separado sigue
+  yendo al companion para muxear); sink de streaming también en HLS
+  live; ruta single-shot en streaming a OPFS; y carpeta destino
+  elegida por el usuario (FS Access, persistida en IndexedDB) para las
+  entregas por cola/HLS/DASH/grabaciones, con fallback al gestor de
+  descargas cuando el permiso no está concedido.
 - **Host nativo (Rust y Python):** timeouts con kill en subprocesos, ping
   asíncrono con caché, política de URLs (solo http/https, privadas
   bloqueadas salvo `OPERANT_ALLOW_PRIVATE=1`, metadata siempre), `--` y
