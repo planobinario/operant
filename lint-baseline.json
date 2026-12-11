@@ -16,6 +16,11 @@
     "  la invariante la comprueba tests/unit/icons.test.js (gramática SVG estricta).",
     "  Un innerHTML nuevo con datos de la página NO entra aquí: es inyección.",
     "",
+    "  panel/panel.js UNSUPPORTED_API (2): chrome.tabCapture.capture no existe",
+    "    en Gecko. Las tres referencias van guardadas por existencia y el boton",
+    "    de grabacion de pantalla ni se muestra sin la API; el permiso opcional",
+    "    tabCapture ni siquiera viaja al paquete Firefox (build-firefox.mjs).",
+    "",
     "  background.js UNSUPPORTED_API (1): chrome.downloads.onDeterminingFilename",
     "    no existe en Gecko. El registro va envuelto en try/catch (en Firefox la",
     "    propiedad es undefined y el listener simplemente no se instala); en",
@@ -29,7 +34,8 @@
       "UNSUPPORTED_API": 1
     },
     "panel/panel.js": {
-      "UNSAFE_VAR_ASSIGNMENT": 8
+      "UNSAFE_VAR_ASSIGNMENT": 8,
+      "UNSUPPORTED_API": 2
     },
     "shared/dl-indicator.js": {
       "UNSAFE_VAR_ASSIGNMENT": 6

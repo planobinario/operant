@@ -78,8 +78,11 @@ const PERMISSION_API = {
   nativeMessaging: /\bchrome\.runtime\.connectNative\b/,
   declarativeNetRequest: /\bchrome\.declarativeNetRequest\b/,
   scripting: /\bchrome\.scripting\./,
+  contextMenus: /\bchrome\.contextMenus\b/,
+  tabCapture: /\bchrome\.tabCapture\b/,
   cookies: /\bchrome\.cookies\./,
-  activeTab: /\bchrome\.activeTab\b/,
+  // activeTab no tiene API propia: su "uso" es pedirlo en permissions.request/contains.
+  activeTab: /["']activeTab["']/,
   tabs: /\bchrome\.tabs\./,
   clipboardWrite: /navigator\.clipboard\.write/,
   offscreen: /\bchrome\.offscreen\./,
@@ -186,6 +189,7 @@ const API_MIN_CHROME = {
   "chrome.downloads.search": 22,
   "chrome.downloads.onChanged": 20,
   "chrome.downloads.onDeterminingFilename": 73,
+  "chrome.tabCapture.capture": 32,
   "chrome.contextMenus.create": 32,
   "chrome.contextMenus.onClicked": 32,
   // Red.

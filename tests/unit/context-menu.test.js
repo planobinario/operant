@@ -15,6 +15,8 @@ describe("specs del menú", () => {
       assert.ok(byId["operant-download"].contexts.includes(c), `download debe cubrir ${c}`);
     }
     assert.ok(byId["operant-open-panel"].contexts.includes("page"));
+    assert.ok(byId["operant-screenrec"], "falta la entrada de grabación de pantalla");
+    assert.ok(byId["operant-screenrec"].contexts.includes("page"));
   });
 });
 
@@ -46,6 +48,10 @@ describe("menuCommandFromClick", () => {
       menuCommandFromClick({ menuItemId: "operant-open-panel", srcUrl: "https://x/y.png" }),
       { action: "panel" }
     );
+  });
+
+  test("grabar pantalla es su propia acción (no descarga directa)", () => {
+    assert.deepEqual(menuCommandFromClick({ menuItemId: "operant-screenrec" }), { action: "screenrec" });
   });
 
   test("items ajenos y basura devuelven null", () => {

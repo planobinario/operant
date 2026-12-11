@@ -16,7 +16,9 @@
     "contextMenus"
   ],
   "optional_permissions": [
-    "cookies"
+    "cookies",
+    "tabCapture",
+    "activeTab"
   ],
   "host_permissions": [
     "<all_urls>"

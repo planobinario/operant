@@ -370,6 +370,21 @@ try {
       }).catch(() => {});
       return;
     }
+    if (cmd.action === "screenrec") {
+      // El clic en el menú cuenta como invocación en la pestaña (activeTab
+      // temporal). Se abre el panel y se le avisa; si el panel aún no
+      // existía, queda la bandera de sesión para su init.
+      await openPanelForWindow(tab?.windowId);
+      try {
+        await chrome.storage.session.set({ operantPendingScreenRec: tab?.id ?? null });
+      } catch {}
+      try {
+        await chrome.runtime.sendMessage({ type: "screenrec-start" });
+      } catch {
+        /* panel recién abierto: lo recoge la bandera al iniciar */
+      }
+      return;
+    }
     await openPanelForWindow(tab?.windowId);
   });
 } catch {

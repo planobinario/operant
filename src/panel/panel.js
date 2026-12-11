@@ -88,6 +88,7 @@ if (statusText && statusBar) {
 const nativeChip = document.getElementById("nativeChip");
 const btnAuto = document.getElementById("btnAuto");
 const btnRecord = document.getElementById("btnRecord");
+const btnScreenRec = document.getElementById("btnScreenRec");
 const btnRefresh = document.getElementById("btnRefresh");
 const btnFilter = document.getElementById("btnFilter");
 const filterPop = document.getElementById("filterPop");
@@ -3628,6 +3629,10 @@ function dlCancel(job) {
   if (!job) return;
   job.cancelled = true;
   job.paused = false;
+  if (job.kind === "screenrec") {
+    stopScreenRecord(true);
+    return;
+  }
   try { job.ac?.abort(); } catch {}
   if (job.kind === "hls") {
     if (job._resolve) {
@@ -3649,6 +3654,7 @@ function dlCancel(job) {
 // Pausa: aborta el fetch en curso; el catch del runner cierra el job como
 // "paused" conservando chunks, cursor y reglas DNR para la reanudación.
 function dlPause(job) {
+  if (job.kind === "screenrec") return; // una grabación de pantalla no se pausa: se para y guarda, o se descarta
   if (job.status !== "queued" && job.status !== "downloading") return;
   job.paused = true;
   if (job.status === "queued") {
@@ -4513,7 +4519,9 @@ function renderDlJobs() {
       const elapsed = j.startedAt ? Math.max(0, Math.round((Date.now() - j.startedAt) / 1000)) : 0;
       const mm = String(Math.floor(elapsed / 60)).padStart(2, "0");
       const ss = String(elapsed % 60).padStart(2, "0");
-      st.textContent = `grabando · ${formatBytes(j.received)} · ${j.segmentsLive} seg · ${mm}:${ss}`;
+      st.textContent = j.kind === "screenrec"
+        ? `grabando pantalla · ${formatBytes(j.received)} · ${mm}:${ss}`
+        : `grabando · ${formatBytes(j.received)} · ${j.segmentsLive} seg · ${mm}:${ss}`;
     } else {
       st.textContent = j.status === "done" ? "✓"
         : j.status === "error" ? `error: ${j.error || "?"}`
@@ -4531,7 +4539,10 @@ function renderDlJobs() {
     row.appendChild(bar);
     const actions = document.createElement("div");
     actions.className = "dl-job-actions";
-    if (j.live && (j.status === "downloading" || j.status === "queued")) {
+    if (j.kind === "screenrec" && (j.status === "downloading" || j.status === "queued")) {
+      actions.appendChild(dlRowBtn("Parar y guardar", () => { stopScreenRecord(false); }));
+      actions.appendChild(dlRowBtn("Descartar", () => { dlCancel(job); }));
+    } else if (j.live && (j.status === "downloading" || j.status === "queued")) {
       actions.appendChild(dlRowBtn("Parar y guardar", () => { dlPause(job); refreshDlDialog(); }));
     } else if (j.status === "downloading" || j.status === "queued") {
       actions.appendChild(dlRowBtn("Pausar", () => { dlPause(job); refreshDlDialog(); }));
@@ -4951,6 +4962,245 @@ let recState = "idle";
 // hay ninguno (o si el host es viejo y no devuelve ids). Ver el manejador de
 // mensajes "native".
 let recAssembleJobId = null;
+
+// --- Grabación de pantalla de la pestaña (fallback sin stream) ---
+// Cuando la página no expone un stream descargable ni buffers MSE (player
+// opaco, canvas, WebRTC), tabCapture + MediaRecorder capturan la pestaña
+// tal cual se ve. Es el fallback que usan los competidores (FetchV entre
+// ellos); la extracción MSE/yt-dlp sigue siendo la vía primaria por calidad.
+// El permiso tabCapture es OPCIONAL: se pide en el gesto del clic y sin
+// concederlo el resto de la extensión funciona igual.
+let screenRec = null;
+
+function screenRecMime() {
+  const candidates = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm", "video/mp4"];
+  try {
+    return candidates.find((m) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m)) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function startScreenRecord() {
+  if (screenRec) {
+    stopScreenRecord(false);
+    return;
+  }
+  if (typeof MediaRecorder === "undefined") {
+    statusText.textContent = "La grabación de pantalla no está disponible en este navegador.";
+    return;
+  }
+  // El permiso va PRIMERO: concede el namespace chrome.tabCapture (sin él
+  // ni siquiera existe, como chrome.cookies) y debe pedirse en el gesto.
+  // activeTab acompaña: sin invocación vigente en la pestaña, capture()
+  // rechaza ("Extension has not been invoked for the current page").
+  let granted = false;
+  try {
+    granted = await chrome.permissions.contains({ permissions: ["tabCapture", "activeTab"] }).catch(() => false);
+    if (!granted) granted = await chrome.permissions.request({ permissions: ["tabCapture", "activeTab"] });
+  } catch {
+    granted = false;
+  }
+  if (!granted) {
+    statusText.textContent = "Permiso de captura de pantalla denegado: sin él no se puede grabar la pestaña.";
+    return;
+  }
+  if (!chrome.tabCapture?.capture) {
+    statusText.textContent = "La grabación de pantalla no está disponible en este navegador.";
+    return;
+  }
+  const mime = screenRecMime();
+  if (!mime) {
+    statusText.textContent = "MediaRecorder no soporta ningún formato de grabación en este navegador.";
+    return;
+  }
+  const stream = await new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (v, e) => {
+      if (settled) return;
+      settled = true;
+      if (e) reject(e);
+      else resolve(v);
+    };
+    try {
+      const p = chrome.tabCapture.capture({ audio: true, video: true }, (s) => {
+        if (chrome.runtime.lastError) done(null, new Error(chrome.runtime.lastError.message));
+        else if (s) done(s);
+      });
+      if (p && typeof p.then === "function") p.then((s) => done(s), (e) => done(null, e));
+    } catch (e) {
+      done(null, e);
+    }
+  }).catch((e) => {
+    statusText.textContent = `No se pudo capturar la pestaña: ${String(e?.message || e)}`;
+    return null;
+  });
+  if (!stream) return;
+
+  // Destino OPFS en streaming (mismo patrón que chunks/HLS): los fragmentos
+  // del MediaRecorder se escriben según llegan; la RAM no acumula la grabación.
+  let writable = null;
+  let tmpHandle = null;
+  let tmpName = null;
+  let rootDir = null;
+  try {
+    const root = await navigator.storage.getDirectory();
+    rootDir = await root.getDirectoryHandle("operant-screenrec", { create: true });
+    tmpName = `rec-${Date.now()}.tmp`;
+    tmpHandle = await rootDir.getFileHandle(tmpName, { create: true });
+    writable = await tmpHandle.createWritable();
+  } catch {
+    writable = null; // sin OPFS: partes en RAM como respaldo
+  }
+
+  const ext = mime.includes("mp4") ? "mp4" : "webm";
+  const job = {
+    id: dlNextId++,
+    url: state.pageUrl || "",
+    name: `pantalla-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${ext}`,
+    status: "downloading",
+    received: 0,
+    total: 0,
+    error: null,
+    dnrUrl: null,
+    indicator: null,
+    kind: "screenrec",
+    ac: new AbortController(),
+    paused: false,
+    failed: false,
+    cancelled: false,
+    chunks: null,
+    count: 0,
+    nextChunk: 0,
+    item: null,
+    hostsTouched: null,
+    persistId: null,
+    live: true,
+    startedAt: Date.now(),
+    segmentsLive: 0,
+  };
+  dlJobs.set(job.id, job);
+
+  const rec = {
+    job,
+    stream,
+    recorder: null,
+    writable,
+    tmpHandle,
+    tmpName,
+    rootDir,
+    parts: writable ? null : [],
+    writeChain: Promise.resolve(),
+    discard: false,
+    stopped: null,
+  };
+  let recorder;
+  try {
+    recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 12000000 });
+  } catch (e) {
+    stream.getTracks().forEach((tr) => { try { tr.stop(); } catch {} });
+    dlJobs.delete(job.id);
+    statusText.textContent = `No se pudo iniciar MediaRecorder: ${String(e?.message || e)}`;
+    return;
+  }
+  rec.recorder = recorder;
+  rec.stopped = new Promise((res) => { recorder.onstop = () => res(); });
+  recorder.ondataavailable = (e) => {
+    if (!e.data || e.data.size === 0 || rec.discard) return;
+    job.received += e.data.size;
+    if (writable) {
+      rec.writeChain = rec.writeChain.then(() => writable.write(e.data)).catch(() => {});
+    } else {
+      rec.parts.push(e.data);
+    }
+    dlBroadcast();
+  };
+  recorder.onerror = () => { job.error = "Error del grabador de pantalla"; };
+  screenRec = rec;
+  btnScreenRec.classList.add("recording");
+  btnScreenRec.setAttribute("aria-pressed", "true");
+  statusText.textContent = "Grabando pantalla de la pestaña… (pulsa de nuevo para parar y guardar)";
+  try {
+    recorder.start(1000);
+  } catch (e) {
+    screenRec = null;
+    stream.getTracks().forEach((tr) => { try { tr.stop(); } catch {} });
+    dlJobs.delete(job.id);
+    statusText.textContent = `No se pudo iniciar la grabación: ${String(e?.message || e)}`;
+    return;
+  }
+  dlBroadcast();
+}
+
+async function stopScreenRecord(discard) {
+  const rec = screenRec;
+  if (!rec) return;
+  screenRec = null;
+  rec.discard = !!discard;
+  btnScreenRec.classList.remove("recording");
+  btnScreenRec.setAttribute("aria-pressed", "false");
+  const job = rec.job;
+  try {
+    if (rec.recorder && rec.recorder.state !== "inactive") rec.recorder.stop();
+  } catch {}
+  await rec.stopped.catch(() => {});
+  await rec.writeChain;
+  rec.stream?.getTracks?.().forEach((tr) => { try { tr.stop(); } catch {} });
+  const cleanupTmp = async () => {
+    try {
+      if (rec.rootDir && rec.tmpName) await rec.rootDir.removeEntry(rec.tmpName);
+    } catch {}
+  };
+  if (discard || job.cancelled) {
+    try { await rec.writable?.abort(); } catch {}
+    await cleanupTmp();
+    job.status = "error";
+    job.error = "Grabación descartada";
+    dlBroadcast();
+    refreshDlDialog();
+    return;
+  }
+  job.status = "assembling";
+  dlBroadcast();
+  try {
+    let blob;
+    if (rec.writable && rec.tmpHandle) {
+      await rec.writable.close();
+      rec.writable = null;
+      blob = await rec.tmpHandle.getFile();
+    } else {
+      blob = new Blob(rec.parts || [], { type: rec.recorder?.mimeType || "video/webm" });
+    }
+    if (!blob || blob.size === 0) throw new Error("La grabación quedó vacía");
+    job.received = blob.size;
+    job.total = blob.size;
+    await dlDeliver(blob, job);
+    job.status = "done";
+    recordJobHistory(job);
+    statusText.textContent = `Grabación guardada: ${job.finalName || job.name} (${formatBytes(blob.size)})`;
+  } catch (e) {
+    job.status = "error";
+    job.error = String(e?.message || e);
+    statusText.textContent = `La grabación no se pudo guardar: ${job.error}`;
+  }
+  await cleanupTmp();
+  dlBroadcast();
+  refreshDlDialog();
+}
+
+// Visible donde puede funcionar: OJO, sin el permiso concedido el namespace
+// chrome.tabCapture ni existe (mismo patrón que chrome.cookies), así que
+// detectar por su presencia lo ocultaría para siempre. En Chromium el botón
+// se muestra y el permiso se pide al clic; en Firefox (sin tabCapture) ni
+// aparece. Si MediaRecorder faltara, tampoco hay nada que ofrecer.
+btnScreenRec.hidden =
+  typeof MediaRecorder === "undefined" ||
+  (typeof navigator !== "undefined" && /Firefox\//.test(navigator.userAgent));
+btnScreenRec.addEventListener("click", () => {
+  if (screenRec) stopScreenRecord(false);
+  else startScreenRecord().catch(() => {});
+});
+
 btnRecord.addEventListener("click", async () => {
   if (recState === "recording" || recState === "starting") {
     chrome.runtime.sendMessage({ type: "record-stop" }).catch(() => {});
@@ -5176,6 +5426,10 @@ let stateRenderTimer = null;
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg) return;
+  if (msg.type === "screenrec-start") {
+    if (!screenRec) startScreenRecord().catch(() => {});
+    return;
+  }
   if (msg.type === "fast-progress") {
     // Progreso de la ruta rápida ejecutada EN EL SW (fallback del overlay):
     // solo reflejar en la barra de estado; los jobs del panel llevan su progreso.
@@ -5528,6 +5782,19 @@ if (btnReconnectHost) {
   }
   await restoreDlJobs();
   await retargetTab();
+  // Bandera del menú contextual "Grabar pantalla": si el panel no existía
+  // aún, el SW la dejó en session storage y aquí se recoge (una sola vez).
+  try {
+    const pending = await chrome.storage.session.get(["operantPendingScreenRec"]);
+    if (pending.operantPendingScreenRec != null) {
+      await chrome.storage.session.remove("operantPendingScreenRec");
+      if (pending.operantPendingScreenRec === state.tabId && !screenRec) {
+        startScreenRecord().catch(() => {});
+      }
+    }
+  } catch {
+    /* sin pendiente */
+  }
   refreshNativeStatus();
 })();
 

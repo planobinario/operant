@@ -11,6 +11,7 @@
 
   const MENU_DOWNLOAD = "operant-download";
   const MENU_PANEL = "operant-open-panel";
+  const MENU_SCREENREC = "operant-screenrec";
 
   function buildMenuSpecs() {
     return [
@@ -23,6 +24,11 @@
         id: MENU_PANEL,
         title: "Abrir panel de Operant",
         contexts: ["page", "image", "video", "audio", "link"],
+      },
+      {
+        id: MENU_SCREENREC,
+        title: "Grabar pantalla de la pestaña con Operant",
+        contexts: ["page", "video"],
       },
     ];
   }
@@ -68,6 +74,7 @@
       return { action: "panel" };
     }
     if (info.menuItemId === MENU_PANEL) return { action: "panel" };
+    if (info.menuItemId === MENU_SCREENREC) return { action: "screenrec" };
     return null;
   }
 
@@ -90,6 +97,7 @@
   const OperantContextMenu = {
     MENU_DOWNLOAD,
     MENU_PANEL,
+    MENU_SCREENREC,
     buildMenuSpecs,
     createMenus,
     menuCommandFromClick,

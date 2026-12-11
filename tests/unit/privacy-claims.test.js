@@ -240,16 +240,19 @@ describe("PRIVACY.md 3 - la tabla de permisos es la real", () => {
     "scripting",
     "contextMenus",
   ];
-  const OPCIONALES = ["cookies"];
+  const OPCIONALES = ["cookies", "tabCapture", "activeTab"];
 
   test("los permisos del manifest son exactamente los documentados", () => {
     assert.deepEqual([...(manifest.permissions || [])].sort(), [...DECLARADOS].sort());
     assert.deepEqual([...(manifest.optional_permissions || [])].sort(), [...OPCIONALES].sort());
   });
 
-  test("activeTab no esta", () => {
-    assert.ok(!(manifest.permissions || []).includes("activeTab"), "activeTab volvio al manifest");
-    assert.ok(!(manifest.optional_permissions || []).includes("activeTab"));
+  test("activeTab solo como opcional justificado (tabCapture)", () => {
+    // Volvió al manifest SOLO como opcional y solo para la grabación de
+    // pantalla: capture() exige invocación en la pestaña, que es lo que
+    // activeTab concede temporalmente. Como requerido seguiría prohibido.
+    assert.ok(!(manifest.permissions || []).includes("activeTab"), "activeTab nunca como requerido");
+    assert.ok((manifest.optional_permissions || []).includes("activeTab"), "activeTab opcional para tabCapture");
   });
 
   test("no hay permisos escondidos", () => {

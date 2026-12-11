@@ -61,13 +61,13 @@ if (manifest.side_panel?.default_path) {
 // linter marca como inválido.
 // --- Permisos que no existen en Gecko ---
 //
-// `declarativeNetRequest` es exclusivo de Chromium. Declararlo en el paquete de
+// `declarativeNetRequest` y `tabCapture` son exclusivos de Chromium. Declararlos en el paquete de
 // Firefox no es inocuo: AMO lo cuenta como permiso no implementado, y un
 // revisor lo lee como "el autor no sabe qué está soportado donde". El código ya
 // lo protege (`if (!chrome.declarativeNetRequest)`), así que quitarlo del
 // paquete es seguro: no cambia el comportamiento, solo deja de prometer algo que
 // Gecko no tiene.
-const CHROMIUM_ONLY_PERMISSIONS = ["declarativeNetRequest"];
+const CHROMIUM_ONLY_PERMISSIONS = ["declarativeNetRequest", "tabCapture"];
 if (Array.isArray(manifest.permissions)) {
   manifest.permissions = manifest.permissions.filter((p) => !CHROMIUM_ONLY_PERMISSIONS.includes(p));
 }
