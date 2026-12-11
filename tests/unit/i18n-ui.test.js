@@ -54,7 +54,7 @@ describe("i18n UI — diccionario y cobertura", () => {
 
   test("toda clave del diccionario se usa (HTML, t() o interna)", () => {
     const html = read("src/panel/panel.html") + read("src/panel/player.html");
-    const js = read("src/panel/panel.js") + read("src/panel/player.js");
+    const js = read("src/panel/panel.js") + read("src/panel/player.js") + read("src/content.js");
     const used = new Set([...html.matchAll(/data-i18n(?:-title|-aria|-ph)?="([a-z0-9_]+)"/g)].map((m) => m[1]));
     for (const m of js.matchAll(/\bt\("([a-z_]+)"/g)) used.add(m[1]);
     // Claves construidas por plantilla (counter_<tab>_<one|other>) y la

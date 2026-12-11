@@ -53,6 +53,7 @@
       "js": [
         "shared/icons.js",
         "shared/classify.js",
+        "shared/i18n.js",
         "shared/dl-indicator.js",
         "content.js"
       ],

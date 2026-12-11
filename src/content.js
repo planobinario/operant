@@ -34,7 +34,22 @@ function classify(url) {
 //   3. El SW re-inyecta los content scripts al tocar la pestaña (scripting),
 //      y cada nueva generación expulsa a la anterior con __operant-shutdown.
 // ============================================================================
-const CTX_MSG = "Operant se ha recargado: recarga esta página (F5) para reactivarla aquí.";
+let currentLang = "es";
+function t(key, vars) {
+  return window.OperantI18n?.t(currentLang, key, vars) || key;
+}
+try {
+  currentLang = window.OperantI18n?.resolveLang(null) || "es";
+  chrome.storage.local.get(["viewPrefs"]).then((d) => {
+    const pref = d?.viewPrefs?.lang;
+    if (pref && pref !== "auto" && window.OperantI18n) currentLang = window.OperantI18n.resolveLang(pref);
+  }).catch(() => {});
+} catch {
+  /* sin storage: queda el idioma del navegador */
+}
+function ctxMsgText() {
+  return t("ov_ctx_reloaded");
+}
 let contextDead = false;
 
 function contextIsAlive() {
@@ -52,7 +67,7 @@ async function ctxSend(msg) {
   if (!contextIsAlive()) {
     contextDead = true;
     shutdownOperantUI();
-    throw new Error(CTX_MSG);
+    throw new Error(ctxMsgText());
   }
   try {
     return await chrome.runtime.sendMessage(msg);
@@ -60,7 +75,7 @@ async function ctxSend(msg) {
     if (/Extension context invalidated|Receiving end does not exist/i.test(String(e?.message || e))) {
       contextDead = true;
       shutdownOperantUI();
-      throw new Error(CTX_MSG);
+      throw new Error(ctxMsgText());
     }
     throw e;
   }
@@ -1764,7 +1779,7 @@ async function uploadToTmpHost(blob) {
     mime: blob.type || "image/png",
     filename: "frame.png",
   });
-  if (!res?.ok || !res.url) throw new Error(res?.error || "No se pudo subir la imagen");
+  if (!res?.ok || !res.url) throw new Error(res?.error || t("ov_upload_image_failed"));
   return res.url;
 }
 
@@ -1777,7 +1792,7 @@ function blobToBase64(blob) {
       const idx = dataUrl.indexOf(",");
       resolve(idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl);
     };
-    reader.onerror = () => reject(new Error("No se pudo leer la imagen"));
+    reader.onerror = () => reject(new Error(t("ov_read_image_failed")));
     reader.readAsDataURL(blob);
   });
 }
@@ -1908,14 +1923,14 @@ async function copyImageToClipboard(imgEl) {
       // (imagen sin CORS del sitio), toBlob falla y se recurre al SW.
       const w = imgEl.videoWidth || imgEl.naturalWidth || imgEl.width;
       const h = imgEl.videoHeight || imgEl.naturalHeight || imgEl.height;
-      if (!w || !h) throw new Error("Sin dimensiones para copiar");
+      if (!w || !h) throw new Error(t("ov_no_dims_copy"));
       const canvas = document.createElement("canvas");
       canvas.width = w;
       canvas.height = h;
       canvas.getContext("2d").drawImage(imgEl, 0, 0, w, h);
       blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
     }
-    if (!blob) throw new Error("No se pudo generar el PNG");
+    if (!blob) throw new Error(t("ov_png_failed"));
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
     return true;
   } catch (e) {
@@ -1923,18 +1938,18 @@ async function copyImageToClipboard(imgEl) {
     // los bytes llegan por el SW (fetch sin CORS + Referer real) como blob
     // local, que sí puede pintarse y copiarse.
     const url = imgEl instanceof HTMLImageElement ? imgEl.currentSrc || imgEl.src || "" : "";
-    if (!/^https?:/.test(url)) throw new Error(`No se pudo copiar: ${e.message}`);
+    if (!/^https?:/.test(url)) throw new Error(t("ov_copy_failed_detail", { error: e.message }));
     const localBlob = await fetchBlobViaSw(url);
     const localUrl = URL.createObjectURL(localBlob);
     try {
       const img = new Image();
       img.src = localUrl;
-      await img.decode().catch(() => { throw new Error("La imagen no se pudo decodificar"); });
+      await img.decode().catch(() => { throw new Error(t("ov_image_decode_failed")); });
       const canvas = document.createElement("canvas");
       canvas.width = img.naturalWidth;
       canvas.height = img.naturalHeight;
       canvas.getContext("2d").drawImage(img, 0, 0);
-      const png = await new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error("No se pudo generar el PNG"))), "image/png"));
+      const png = await new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error(t("ov_png_failed")))), "image/png"));
       await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
       return true;
     } finally {
@@ -1950,21 +1965,21 @@ function confirmUploadThenSearch(sourceEl, anchor, what) {
   openOperantPopover(anchor, (pop) => {
     const title = document.createElement("div");
     title.className = "operant-pop-title";
-    title.textContent = `Buscar ${what} similar`;
+    title.textContent = t("ov_search_similar", { what });
     pop.appendChild(title);
     const note = document.createElement("div");
     note.className = "operant-pop-note";
-    note.textContent = `Para buscar este ${what}, se subirá temporalmente a un servicio de alojamiento de imágenes anónimo (Litterbox, expira en 1h). ¿Continuar?`;
+    note.textContent = t("ov_reverse_search_note", { what });
     pop.appendChild(note);
     const row = document.createElement("div");
     row.className = "operant-pop-row";
     const uploadBtn = document.createElement("button");
     uploadBtn.type = "button";
     uploadBtn.className = "operant-pop-item operant-pop-primary";
-    uploadBtn.textContent = "Subir y buscar";
+    uploadBtn.textContent = t("ov_upload_search");
     uploadBtn.addEventListener("click", async () => {
       uploadBtn.disabled = true;
-      uploadBtn.textContent = "Subiendo…";
+      uploadBtn.textContent = t("ov_uploading");
       try {
         const blob = await captureElementToPng(sourceEl);
         const hosted = await uploadToTmpHost(blob);
@@ -1972,22 +1987,22 @@ function confirmUploadThenSearch(sourceEl, anchor, what) {
         searchMenuFor(hosted, anchor);
       } catch (e) {
         uploadBtn.disabled = false;
-        uploadBtn.textContent = "Subir y buscar";
-        toastMsg(e.message || "No se pudo subir");
+        uploadBtn.textContent = t("ov_upload_search");
+        toastMsg(e.message || t("ov_upload_failed"));
       }
     });
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "operant-pop-item";
-    copyBtn.textContent = "Copiar al portapapeles";
+    copyBtn.textContent = t("ov_copy_clipboard");
     copyBtn.addEventListener("click", async () => {
       try {
         const blob = await captureElementToPng(sourceEl);
         await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
         closeOperantPopover();
-        toastMsg("Fotograma copiado — pégalo en el buscador");
+        toastMsg(t("ov_frame_copied_search"));
       } catch (e) {
-        toastMsg(e.message || "No se pudo copiar");
+        toastMsg(e.message || t("ov_copy_failed"));
       }
     });
     row.append(uploadBtn, copyBtn);
@@ -2006,16 +2021,16 @@ async function captureElementToPng(sourceEl) {
   let h = sourceEl.videoHeight || sourceEl.naturalHeight || sourceEl.height;
   if (sourceEl instanceof HTMLVideoElement && (!w || !h || sourceEl.readyState < 2)) {
     await new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error("El vídeo tardó demasiado en cargar el frame")), 6000);
+      const t = setTimeout(() => reject(new Error(t("ov_video_frame_timeout"))), 6000);
       sourceEl.addEventListener("loadeddata", () => { clearTimeout(t); resolve(); }, { once: true });
       if (sourceEl.readyState >= 2) { clearTimeout(t); resolve(); }
-      sourceEl.addEventListener("error", () => { clearTimeout(t); reject(new Error("El vídeo no se pudo cargar")); }, { once: true });
+      sourceEl.addEventListener("error", () => { clearTimeout(t); reject(new Error(t("ov_video_load_failed"))); }, { once: true });
       if (sourceEl.paused && !sourceEl.ended) sourceEl.currentTime = sourceEl.currentTime || 0; // forzar decodificación
     });
     w = sourceEl.videoWidth || w;
     h = sourceEl.videoHeight || h;
   }
-  if (!w || !h) throw new Error("Sin dimensiones para capturar");
+  if (!w || !h) throw new Error(t("ov_no_dims_capture"));
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
@@ -2023,7 +2038,7 @@ async function captureElementToPng(sourceEl) {
   if (!ctx) throw new Error("Canvas no disponible");
   ctx.drawImage(sourceEl, 0, 0, w, h);
   return new Promise((res, rej) => {
-    canvas.toBlob((b) => (b ? res(b) : rej(new Error("toBlob falló"))), "image/png");
+    canvas.toBlob((b) => (b ? res(b) : rej(new Error(t("ov_toblob_failed")))), "image/png");
   });
 }
 
@@ -2104,7 +2119,7 @@ function overlayButtonsFor(el) {
     ctxSend(payload)
       .catch((e) => ({ ok: false, error: String(e?.message || e) }))
       .then((r) => {
-        if (!r?.ok) throw new Error(r?.error || "No se pudo completar la acción.");
+        if (!r?.ok) throw new Error(r?.error || t("ov_action_incomplete"));
         return r;
       });
 
@@ -2122,9 +2137,9 @@ function overlayButtonsFor(el) {
       action: async () => {
         try {
           const ok = await copyImageToClipboard(el);
-          if (ok) toastMsg("Imagen copiada al portapapeles");
+          if (ok) toastMsg(t("ov_image_copied"));
         } catch (e) {
-          toastMsg(e.message || "No se pudo copiar");
+          toastMsg(e.message || t("ov_copy_failed"));
         }
       },
     });
@@ -2137,7 +2152,7 @@ function overlayButtonsFor(el) {
         if (/^https?:/.test(url)) {
           searchMenuFor(url, sourceEl);
         } else {
-          confirmUploadThenSearch(el, sourceEl, "imagen");
+          confirmUploadThenSearch(el, sourceEl, t("ov_what_image"));
         }
       },
     });
@@ -2145,27 +2160,27 @@ function overlayButtonsFor(el) {
       // GIF: descargar como GIF (animación) o como VÍDEO (webm).
       btns.push({
         icon: overlayIcon("videoFile"),
-        label: "Descargar como vídeo (ffmpeg local)",
+        label: t("ov_download_video_ffmpeg"),
         action: () =>
           swAction({ type: "overlay-download-gif-video", url, filename: (el instanceof HTMLImageElement && el.alt) || "" }),
       });
       btns.push({
         icon: overlayIcon("frame"),
-        label: "Descargar frame actual del GIF",
+        label: t("act_download_frame_gif"),
         action: () => overlayCaptureFrame(el, "image/png"),
       });
     }
   } else if (type === "video") {
     btns.push({
       icon: overlayIcon("download"),
-      label: "Descargar vídeo",
+      label: t("act_download_video"),
       action: async () => {
         if (blobUnresolved) {
           // Sin URL de red: pedir al SW que re-consulte (el stream pudo
           // cargarse entre el hover y el click) antes de rendirse.
           return swAction({ type: "overlay-download", url: "", filename: "", kind: "video", blobOnly: true });
         }
-        if (!url) throw new Error("El elemento no expone una URL descargable.");
+        if (!url) throw new Error(t("ov_no_downloadable_url"));
         // Ruta verificada: SW con Referer → cadena honesta del SW.
         return overlayDownloadInPage(url, "");
       },
@@ -2173,22 +2188,22 @@ function overlayButtonsFor(el) {
     if (!xGifNoAudio) {
       btns.push({
         icon: overlayIcon("audioOnly"),
-        label: "Descargar solo el audio",
+        label: t("ov_download_audio_only"),
         action: () => swAction({ type: "overlay-download-audio", url, filename: "" }),
       });
     }
     btns.push({
       icon: overlayIcon("frame"),
-      label: "Descargar el fotograma actual",
+      label: t("ov_download_current_frame"),
       action: () => overlayCaptureFrame(el, "image/jpeg"),
     });
     btns.push({
       icon: overlayIcon("search"),
-      label: "Buscar fotograma similar",
+      label: t("ov_search_frame_similar"),
       popover: true, // abre popover: no marca busy ni oculta el overlay
       action: (sourceEl) => {
         // El frame se captura en canvas (sin URL pública): caso B con aviso.
-        confirmUploadThenSearch(el, sourceEl, "fotograma");
+        confirmUploadThenSearch(el, sourceEl, t("ov_what_frame"));
       },
     });
   } else if (type === "audio") {
@@ -2240,7 +2255,7 @@ function waitForVideoFrame(el, timeoutMs = 6000) {
 // su canvas queda contaminado (tainted) y toBlob/getImageData fallan.
 async function fetchBlobViaSw(url) {
   const r = await ctxSend({ type: "fetch-blob-data", url, pageUrl: location.href }).catch(() => null);
-  if (!r?.ok) throw new Error(r?.error || "No se pudo capturar el medio (fallo de red o tamaño).");
+  if (!r?.ok) throw new Error(r?.error || t("ov_capture_network_size"));
   const res = await fetch(r.dataUrl);
   return res.blob();
 }
@@ -2265,7 +2280,7 @@ async function overlayCaptureFrame(el, mime) {
   let blob = null;
   let w = el.videoWidth || el.naturalWidth || el.width;
   let h = el.videoHeight || el.naturalHeight || el.height;
-  if (!w || !h) throw new Error("El medio aún no ha decodificado ningún fotograma. Reprodúcelo e inténtalo de nuevo.");
+  if (!w || !h) throw new Error(t("ov_not_decoded_yet"));
 
   // 1) Captura directa del elemento (funciona con MSE/blob: y medios
   //    same-origin o con CORS). Los <video> esperan un frame decodificado.
@@ -2282,7 +2297,7 @@ async function overlayCaptureFrame(el, mime) {
     //    decode → canvas limpio. Funciona con cualquier CDN ≤64MB.
     const url = overlayUrlOf(el);
     if (!/^https?:/.test(url || "")) {
-      throw new Error("El servidor del medio bloquea la captura (CORS) y el elemento no expone una URL de red.");
+      throw new Error(t("ov_capture_cors_blocked"));
     }
     const localBlob = await fetchBlobViaSw(url);
     const localUrl = URL.createObjectURL(localBlob);
@@ -2296,15 +2311,15 @@ async function overlayCaptureFrame(el, mime) {
         const ok = await waitForVideoFrame(v, 10000);
         w = v.videoWidth;
         h = v.videoHeight;
-        if (!ok || !w || !h) throw new Error("El vídeo descargado no se pudo decodificar para extraer el fotograma.");
+        if (!ok || !w || !h) throw new Error(t("ov_downloaded_video_decode_failed"));
         blob = await tryDraw(v, w, h);
       } else {
         const img = new Image();
         img.src = localUrl;
-        await img.decode().catch(() => { throw new Error("La imagen descargada no se pudo decodificar."); });
+        await img.decode().catch(() => { throw new Error(t("ov_downloaded_image_decode_failed")); });
         w = img.naturalWidth;
         h = img.naturalHeight;
-        if (!w || !h) throw new Error("La imagen no expone dimensiones.");
+        if (!w || !h) throw new Error(t("ov_image_no_dims"));
         blob = await tryDraw(img, w, h);
       }
     } finally {
@@ -2312,7 +2327,7 @@ async function overlayCaptureFrame(el, mime) {
     }
   }
 
-  if (!blob || blob.size < 64) throw new Error("El fotograma capturado está vacío.");
+  if (!blob || blob.size < 64) throw new Error(t("ov_frame_empty"));
   // Entrega POR EL SW (data URL + monitor de finalización): el blob del
   // content script no es accesible desde chrome.downloads.
   const b64 = await blobToBase64(blob);
@@ -2320,7 +2335,7 @@ async function overlayCaptureFrame(el, mime) {
   const r = await ctxSend({
     type: "overlay-download-blob", dataUrl: `data:${mime};base64,${b64}`, mime, filename: `frame-${Date.now()}.${ext}`,
   }).catch((e) => ({ ok: false, error: String(e?.message || e) }));
-  if (!r?.ok) throw new Error(r?.error || "No se pudo guardar el fotograma.");
+  if (!r?.ok) throw new Error(r?.error || t("ov_frame_save_failed"));
   return { ok: true, note: "Fotograma guardado." };
 }
 
@@ -2356,27 +2371,27 @@ async function captureInPage(url, filename) {
   const declared = Number(res.headers.get("content-length") || 0);
   if (declared > IN_PAGE_CAPTURE_MAX) {
     throw new Error(
-      `El recurso mide ${(declared / 1048576).toFixed(0)} MB y la captura en página está limitada a ${(IN_PAGE_CAPTURE_MAX / 1048576).toFixed(0)} MB. Descárgalo desde el panel (cola por chunks).`
+      t("ov_resource_too_big_chunks", { size: (declared / 1048576).toFixed(0), limit: (IN_PAGE_CAPTURE_MAX / 1048576).toFixed(0) })
     );
   }
   const blob = await res.blob();
-  if (!blob.size) throw new Error("La página recibió una respuesta vacía");
+  if (!blob.size) throw new Error(t("ov_empty_response"));
   if (blob.size > IN_PAGE_CAPTURE_MAX) {
     throw new Error(
-      `El recurso mide ${(blob.size / 1048576).toFixed(0)} MB y la captura en página está limitada a ${(IN_PAGE_CAPTURE_MAX / 1048576).toFixed(0)} MB. Descárgalo desde el panel.`
+      t("ov_resource_too_big_panel", { size: (blob.size / 1048576).toFixed(0), limit: (IN_PAGE_CAPTURE_MAX / 1048576).toFixed(0) })
     );
   }
   const mime = blob.type || "application/octet-stream";
   const dataUrl = await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("No se pudo leer el recurso"));
+    reader.onerror = () => reject(new Error(t("ov_read_resource_failed")));
     reader.readAsDataURL(blob);
   });
-  if (!dataUrl.startsWith("data:")) throw new Error("No se pudo preparar el recurso");
+  if (!dataUrl.startsWith("data:")) throw new Error(t("ov_prepare_resource_failed"));
   // El SW entrega el data URL al gestor de descargas y espera su estado final.
   await ctxSend({ type: "overlay-download-blob", dataUrl, filename, mime });
-  return { ok: true, note: "Capturado desde la página con la sesión del sitio." };
+  return { ok: true, note: t("ov_captured_with_session") };
 }
 
 // Descarga desde el content script. Cadena de tres niveles, cada uno con una
@@ -2409,7 +2424,7 @@ async function overlayDownloadInPage(url, filename) {
 
   const r2 = await ctxSend({ type: "overlay-download", url, filename, kind: "video" })
     .catch((e) => ({ ok: false, error: String(e?.message || e) }));
-  return r2 || { ok: false, error: `Sin respuesta del service worker (sw: ${res?.error || "?"}; página: ${pageRes?.error || "?"})` };
+  return r2 || { ok: false, error: t("ov_no_sw_response", { sw: res?.error || "?", page: pageRes?.error || "?" }) };
 }
 
 function showPageOverlay(el) {
@@ -2475,7 +2490,7 @@ function showPageOverlay(el) {
       clearTimeout(overlayHideTimer);
       if (outcome.ok === false) {
         if (indicator) indicator.error();
-        toastMsg(outcome.error || "No se pudo completar la acción");
+        toastMsg(outcome.error || t("ov_action_incomplete"));
         overlayHideTimer = setTimeout(() => {
           ov.classList.remove("operant-ov-busy");
           hidePageOverlay();
@@ -2486,7 +2501,7 @@ function showPageOverlay(el) {
       // declararlo como éxito verificado sería mentir. Toast informativo,
       // SIN check.
       if (outcome.enqueued) {
-        toastMsg(outcome.note || "Enviado al procesador local… El resultado se confirma en el panel.");
+        toastMsg(outcome.note || t("ov_sent_to_processor"));
         overlayHideTimer = setTimeout(() => hidePageOverlay(), 1400);
         return;
       }

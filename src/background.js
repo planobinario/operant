@@ -2455,7 +2455,7 @@ async function reinjectContentScripts(tabId) {
     }
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ["shared/icons.js", "shared/classify.js", "shared/dl-indicator.js", "content.js"],
+      files: ["shared/icons.js", "shared/classify.js", "shared/i18n.js", "shared/dl-indicator.js", "content.js"],
     });
     try {
       await chrome.scripting.executeScript({

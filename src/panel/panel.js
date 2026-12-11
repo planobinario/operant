@@ -591,10 +591,10 @@ function seqOf(it) {
 function methodLabel(item) {
   const m = item.method || (item.embed ? "embed" : item.source === "network" ? "network" : "dom");
   switch (m) {
-    case "dom": return "directo";
-    case "network": return "stream";
-    case "manifest": return "manifest";
-    case "embed": return "embed";
+    case "dom": return t("method_direct");
+    case "network": return t("method_stream");
+    case "manifest": return t("method_manifest");
+    case "embed": return t("method_embed");
     default: return m;
   }
 }
@@ -604,10 +604,10 @@ function methodBadge(item) {
   const m = item.method || (item.embed ? "embed" : item.source === "network" ? "network" : "dom");
   b.className = "badge method method-" + (m === "manifest" ? "manifest" : m);
   b.textContent = methodLabel(item);
-  b.title = m === "dom" ? "URL directa en el DOM"
-    : m === "network" ? "Detectado por sniffing de red (webRequest)"
-    : m === "manifest" ? "Manifiesto HLS/DASH — parseable sin yt-dlp"
-    : m === "embed" ? "Embed de plataforma — requiere yt-dlp"
+  b.title = m === "dom" ? t("method_dom_title")
+    : m === "network" ? t("method_network_title")
+    : m === "manifest" ? t("method_manifest_title")
+    : m === "embed" ? t("method_embed_title")
     : "Origen desconocido";
   return b;
 }
@@ -618,7 +618,7 @@ function cardNumberBadge(n) {
   const b = document.createElement("span");
   b.className = "card-number";
   b.textContent = String(n + 1);
-  b.title = `Tarjeta nº ${n + 1} — orden de detección`;
+  b.title = t("card_number_title", { n: n + 1 });
   return b;
 }
 
@@ -701,12 +701,12 @@ async function captureItemFrame(item, card, mime) {
       v.preload = "auto";
       v.src = localUrl;
       const ok = await waitForVideoFrame(v, 10000);
-      if (!ok || !v.videoWidth) throw new Error("El vídeo no se pudo decodificar para extraer el fotograma.");
+      if (!ok || !v.videoWidth) throw new Error(t("frame_video_decode_err"));
       return { blob: await drawEl(v) };
     }
     const img = new Image();
     img.src = localUrl;
-    await img.decode().catch(() => { throw new Error("La imagen no se pudo decodificar."); });
+    await img.decode().catch(() => { throw new Error(t("frame_image_decode_err")); });
     return { blob: await drawEl(img) };
   };
 
@@ -748,7 +748,7 @@ async function captureItemFrame(item, card, mime) {
     const r = await chrome.runtime
       .sendMessage({ type: "fetch-blob-data", url: item.url, pageUrl: state.pageUrl || "" })
       .catch(() => null);
-    if (!r?.ok) throw new Error(r?.error || "No se pudo capturar el fotograma (fallo de red).");
+    if (!r?.ok) throw new Error(r?.error || t("frame_capture_network_err"));
     const localBlob = await fetch(r.dataUrl).then((x) => x.blob());
     const localUrl = URL.createObjectURL(localBlob);
     try {
@@ -761,8 +761,8 @@ async function captureItemFrame(item, card, mime) {
   // blob:/data: de la página: el blob vive en la página y no es accesible.
   throw new Error(
     isVideo
-      ? "El vídeo es un stream en memoria (blob:) de la página: usa el overlay sobre el vídeo en la página para capturar el fotograma."
-      : "La imagen está embebida en la página: usa el overlay sobre ella para capturarla."
+      ? t("thumb_blob_video_hint")
+      : t("thumb_embedded_hint")
   );
 }
 
@@ -773,7 +773,7 @@ async function downloadFrame(blob, filename) {
     await chrome.downloads.download({ url: objUrl, filename, conflictAction: "uniquify" });
     statusText.textContent = `Frame guardado: ${filename}`;
   } catch {
-    statusText.textContent = "No se pudo guardar el frame.";
+    statusText.textContent = t("frame_save_failed");
   }
   setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
 }
@@ -889,12 +889,12 @@ function typeActionButtons(item, index, card) {
   if (item.type === "image") {
     // Imagen: "alta calidad" (y captura de frame si es GIF animado).
     btns.push(
-      quickBtn(iconSvg("download") || "⬇", "Descargar en alta calidad", {
+      quickBtn(iconSvg("download") || "⬇", t("act_download_hq"), {
         cls: "act-dl",
         holdable: true,
         onActivate: (ind) => {
           const best = bestImageUrl(item);
-          if (best !== item.url) toast("Usando la mayor resolución");
+          if (best !== item.url) toast(t("act_using_max_res"));
           const dlItem = best !== item.url ? { ...item, url: best } : item;
           downloadOne(dlItem, ind);
         },
@@ -902,7 +902,7 @@ function typeActionButtons(item, index, card) {
     );
     if (isGif) {
       btns.push(
-        quickBtn(iconSvg("camera") || "◉", "Descargar frame actual del GIF", {
+        quickBtn(iconSvg("camera") || "◉", t("act_download_frame_gif"), {
           cls: "act-frame",
           holdable: true,
           onActivate: async () => {
@@ -916,14 +916,14 @@ function typeActionButtons(item, index, card) {
   } else if (item.type === "video") {
     // Vídeo: descargar (jerarquía) + capturar frame actual.
     btns.push(
-      quickBtn(iconSvg("download") || "⬇", "Descargar vídeo", {
+      quickBtn(iconSvg("download") || "⬇", t("act_download_video"), {
         cls: "act-dl",
         holdable: true,
         onActivate: (ind) => downloadOne(item, ind),
       })
     );
     btns.push(
-      quickBtn(iconSvg("camera") || "◉", "Descargar frame actual del vídeo", {
+      quickBtn(iconSvg("camera") || "◉", t("act_download_frame_video"), {
         cls: "act-frame",
         holdable: true,
         onActivate: async () => {
@@ -2092,9 +2092,9 @@ function selWeightText() {
     if (it.sizeKB && !it.sizeUnknown) totalKb += it.sizeKB;
     else unknown++;
   }
-  if (!totalKb) return `${unknown} sin tamaño`;
+  if (!totalKb) return t("sel_unknown_size", { n: unknown });
   const sizeTxt = totalKb < 1024 * 1024 ? `${(totalKb / 1024).toFixed(1)} MB` : `${(totalKb / (1024 * 1024)).toFixed(2)} GB`;
-  return unknown ? `~${sizeTxt} (+${unknown} sin tamaño)` : `~${sizeTxt}`;
+  return unknown ? t("sel_size_summary", { size: sizeTxt, unknown }) : `~${sizeTxt}`;
 }
 
 function updateSelectionUI() {
@@ -2159,14 +2159,14 @@ function openPreview(item) {
 
 // --- Progreso real de escaneo (barra "Analizando X de Y elementos") ---
 const SCAN_PHASE_LABELS = {
-  inicio: "Iniciando análisis",
-  "imágenes": "Escaneando imágenes DOM",
-  enlaces: "Extrayendo enlaces de alta resolución",
-  atributos: "Analizando atributos y metadatos",
-  medios: "Detectando vídeos y audio",
-  recursos: "Recolectando recursos, CSS y HTML",
-  estilos: "Evaluando estilos y fondos CSS",
-  done: "Escaneo completado",
+  inicio: "scan_phase_inicio",
+  "imágenes": "scan_phase_images",
+  enlaces: "scan_phase_links",
+  atributos: "scan_phase_attrs",
+  medios: "scan_phase_media",
+  recursos: "scan_phase_resources",
+  estilos: "scan_phase_styles",
+  done: "scan_phase_done",
 };
 
 let scanHideTimer = null;
@@ -2181,7 +2181,7 @@ function showScanProgress(done, total, phase, found) {
     // Fase de auto-scroll: mostramos el paso en curso + botón de detener.
     const step = phase.split(" ")[1] || "";
     scanFill.style.width = "100%";
-    scanText.textContent = `Auto-scroll (${step}) · ${count} medio${count === 1 ? "" : "s"} detectado${count === 1 ? "" : "s"}`;
+    scanText.textContent = t(count === 1 ? "scan_autoscroll_one" : "scan_autoscroll_many", { step, n: count });
     btnStopScan.hidden = false;
     scanHideTimer = setTimeout(() => {
       scanBar.hidden = true;
@@ -2204,8 +2204,8 @@ function showScanProgress(done, total, phase, found) {
   const pct = total > 0 ? Math.min(99, Math.round((done / total) * 100)) : 0;
   scanFill.style.width = `${pct}%`;
 
-  const label = SCAN_PHASE_LABELS[phase] || "Analizando página";
-  scanText.textContent = `${label} (${pct}%) · ${count} medio${count === 1 ? "" : "s"} detectado${count === 1 ? "" : "s"}`;
+  const label = SCAN_PHASE_LABELS[phase] ? t(SCAN_PHASE_LABELS[phase]) : t("scan_analyzing_page");
+  scanText.textContent = t(count === 1 ? "scan_progress_one" : "scan_progress_many", { label, pct, n: count });
 
   scanHideTimer = setTimeout(() => {
     scanBar.hidden = true;
@@ -2357,7 +2357,7 @@ function lbShow() {
   applyLbZoom();
   lbImg.referrerPolicy = "no-referrer";
   if (item.url.startsWith("blob:")) {
-    showLbErr("URL blob: de la página — no se puede previsualizar desde el panel. Prueba a descargarla.");
+    showLbErr(t("prev_blob_url"));
     lbImg.onerror = null;
     lbImg.src = "";
   } else {
@@ -2365,9 +2365,9 @@ function lbShow() {
       markPreviewError(item.url);
       if (item.thumb && lbImg.src !== item.thumb) {
         lbImg.src = item.thumb;
-        showLbErr("Mostrando miniatura de la página (el servidor externo bloqueó el acceso por CORS/403).");
+        showLbErr(t("prev_thumb_fallback"));
       } else {
-        showLbErr("No se pudo cargar la imagen (CORS, 404 o contenido protegido).");
+        showLbErr(t("prev_image_load_err"));
       }
     };
     lbImg.src = item.url;
@@ -2568,7 +2568,7 @@ function openVideoPlayer(item) {
         if (meta && meta.title) vdTitle.textContent = meta.title;
       }).catch(() => {});
     } else {
-      showVdErr(`Vídeo embebido (${item.embed}): no se pudo construir el player. Usa el botón yt-dlp.`);
+      showVdErr(t("prev_embed_player_err", { embed: item.embed }));
     }
     videoDialog.showModal();
     return;
@@ -2582,12 +2582,12 @@ function openVideoPlayer(item) {
     // reproducirlo directamente (inviable por diseño del navegador). Si el
     // content script capturó metadata real del <video> en vivo, se muestra.
     const metaBits = [];
-    if (item.durationSec) metaBits.push(`duración ${formatDuration(item.durationSec)}`);
+    if (item.durationSec) metaBits.push(t("prev_duration", { d: formatDuration(item.durationSec) }));
     if (item.w && item.h) metaBits.push(`${item.w}×${item.h}`);
     showVdErr(
-      "Vídeo blob: de la página (stream en memoria, no accesible desde el panel)." +
+      t("prev_blob_video_info") +
         (metaBits.length ? ` ${metaBits.join(" · ")}.` : "") +
-        " Descárgalo desde la card (el content script puede leer el blob)."
+        t("prev_blob_download_hint")
     );
     videoDialog.showModal();
     return;
@@ -2598,15 +2598,15 @@ function openVideoPlayer(item) {
       try {
         const dash = dashjs.MediaPlayer().create();
         dash.on(dashjs.MediaPlayer.events.ERROR, (e) => {
-          showVdErr(`DASH: ${(e && e.error && e.error.message) || "error de stream"} — CORS o segmentos inaccesibles. Usa yt-dlp.`);
+          showVdErr(t("prev_dash_err", { msg: (e && e.error && e.error.message) || t("error_word") }));
         });
         dash.initialize(vdEl, item.url, true);
         dashInstance = dash;
       } catch {
-        showVdErr("No se pudo iniciar la reproducción DASH. Usa yt-dlp para descargarlo.");
+        showVdErr(t("prev_dash_start_err"));
       }
     } else {
-      showVdErr("DASH no soportado en este navegador: usa el botón yt-dlp.");
+      showVdErr(t("prev_dash_unsupported"));
     }
   } else if (/\.m3u8($|[?#])/i.test(item.url)) {
     if (window.Hls && Hls.isSupported()) {
@@ -2614,25 +2614,25 @@ function openVideoPlayer(item) {
         const hls = new Hls();
         hls.on(Hls.Events.ERROR, (_e, data) => {
           if (data.fatal) {
-            showVdErr(`HLS: ${data.details || "error de stream"} — CORS o segmentos inaccesibles. Usa yt-dlp.`);
+            showVdErr(t("prev_hls_err", { detail: data.details || t("error_word") }));
           }
         });
         hls.loadSource(item.url);
         hls.attachMedia(vdEl);
         hlsInstance = hls;
       } catch {
-        showVdErr("No se pudo iniciar la reproducción HLS.");
+        showVdErr(t("prev_hls_start_err"));
       }
     } else if (vdEl.canPlayType("application/vnd.apple.mpegurl")) {
       vdEl.src = item.url;
     } else {
-      showVdErr("HLS no soportado en este navegador: usa el botón yt-dlp.");
+      showVdErr(t("prev_hls_unsupported"));
     }
   } else {
     vdEl.src = item.url;
     vdEl.addEventListener(
       "error",
-      () => showVdErr("No se pudo cargar el vídeo (CORS, formato no soportado o contenido protegido)."),
+      () => showVdErr(t("prev_video_load_err")),
       { once: true }
     );
   }
@@ -2653,7 +2653,7 @@ function openVideoPopout(item) {
     "&name=" +
     encodeURIComponent(itemName(item));
   chrome.windows.create({ url, type: "popup", width: 980, height: 620 }).catch(() => {
-    statusText.textContent = "No se pudo abrir la ventana flotante.";
+    statusText.textContent = t("prev_popout_err");
   });
 }
 vdPopout.addEventListener("click", async () => {
@@ -2715,12 +2715,12 @@ function openAudioPlayer(item) {
   adEl.removeAttribute("src");
   adEl.load();
   if (item.url.startsWith("blob:")) {
-    showAdErr("URL blob: de la página — no accesible desde el panel. Prueba a descargarla.");
+    showAdErr(t("prev_blob_audio_info"));
   } else {
     adEl.src = item.url;
     adEl.addEventListener(
       "error",
-      () => showAdErr("No se pudo cargar el audio (CORS, formato no soportado o contenido protegido)."),
+      () => showAdErr(t("prev_audio_load_err")),
       { once: true }
     );
   }
@@ -3079,7 +3079,7 @@ function monitorDownload(id) {
     // Carrera: el evento pudo dispararse antes de registrar el listener.
     chrome.downloads.search({ id }, (r) => {
       const d = r && r[0];
-      if (!d) return finish({ ok: false, error: "la descarga no se pudo iniciar" });
+      if (!d) return finish({ ok: false, error: t("err_download_not_started") });
       if (d.state === "complete") finish({ ok: true, bytes: d.fileSize || 0, filename: d.filename || null });
       else if (d.state === "interrupted") finish({ ok: false, error: `descarga interrumpida (${d.error || "desconocido"})` });
     });
@@ -3161,7 +3161,7 @@ async function downloadOne(item, indicator = null) {
         if (item.thumb && item.thumb !== item.url) {
           try {
             await chrome.downloads.download({ url: item.thumb, filename: `thumb_${dlName}`, conflictAction: "uniquify" });
-            statusText.textContent = `Descargada miniatura de respaldo para ${dlName}`;
+            statusText.textContent = t("st_thumb_fallback_done", { name: dlName });
             recordHistory(item, dlName);
             if (indicator) indicator.success();
             return;
@@ -3180,7 +3180,7 @@ async function downloadOne(item, indicator = null) {
   // ni yt-dlp pueden leerlo. La cadena verificada del SW resuelve la URL de
   // red real capturada por webRequest (mismo camino que el overlay).
   if (item.type === "video" && item.url.startsWith("blob:")) {
-    statusText.textContent = `Resolviendo el stream de ${dlName}…`;
+    statusText.textContent = t("st_resolving_stream", { name: dlName });
     const r = await chrome.runtime
       .sendMessage({ type: "overlay-download", url: "", filename: dlName, kind: "video", blobOnly: true })
       .catch((e) => ({ ok: false, error: String(e?.message || e) }));
@@ -3188,7 +3188,7 @@ async function downloadOne(item, indicator = null) {
       statusText.textContent = r.note || `Descargado: ${dlName}`;
       recordHistory(item, dlName);
     } else {
-      statusText.textContent = `No se pudo descargar: ${r?.error || "stream no capturado. Reproduce el vídeo en la página e inténtalo de nuevo."}`;
+      statusText.textContent = `No se pudo descargar: ${r?.error || t("st_stream_not_captured")}`;
     }
     return;
   }
@@ -3198,7 +3198,7 @@ async function downloadOne(item, indicator = null) {
     if (toolInfo("yt-dlp").status === "installed") {
       downloadWithYtdl(item);
     } else {
-      statusText.textContent = "Vídeo embebido: instala yt-dlp (chip inferior) para descargarlo.";
+      statusText.textContent = t("st_embedded_install_ytdlp");
     }
     return;
   }
@@ -3238,14 +3238,14 @@ async function downloadOne(item, indicator = null) {
     if (found?.variant?.audioUrl) {
       // El companion se decide por la RESPUESTA REAL del SW (la caché de
       // herramientas puede no estar inicializada en el momento del clic).
-      statusText.textContent = "Descargando vídeo + audio (HLS) y uniéndolos con el companion…";
+      statusText.textContent = t("st_hls_mux_downloading");
       const res = await chrome.runtime.sendMessage({
         type: "ffmpeg-op",
         url: found.variant.url,
         op: "hls-dash",
         options: { audioUrl: found.variant.audioUrl, filename: dlName },
       });
-      if (!res?.ok) statusText.textContent = res?.error || "Error al procesar el manifiesto.";
+      if (!res?.ok) statusText.textContent = res?.error || t("err_manifest_process");
       return;
     }
     await runHlsFast(item, item.url);
@@ -3271,7 +3271,7 @@ async function downloadOne(item, indicator = null) {
   if (c.strategy === "manifest") {
     // Manifiesto no parseable (mpd raro u otro): remux con ffmpeg del host.
     const res = await chrome.runtime.sendMessage({ type: "ffmpeg-op", url: item.url, op: "hls-dash", options: { filename: dlName } });
-    if (!res?.ok) statusText.textContent = res?.error || "Error al procesar el manifiesto.";
+    if (!res?.ok) statusText.textContent = res?.error || t("err_manifest_process");
     return;
   }
   if (c.strategy === "ytdl") {
@@ -3279,7 +3279,7 @@ async function downloadOne(item, indicator = null) {
       statusText.textContent = `Usando yt-dlp (${dlName})…`;
       downloadWithYtdl(item);
     } else {
-      statusText.textContent = "URL no descargable directamente. Instala yt-dlp para procesarla.";
+      statusText.textContent = t("st_url_not_downloadable");
     }
     return;
   }
@@ -3288,7 +3288,7 @@ async function downloadOne(item, indicator = null) {
   // Defensa ANTI-INIT: un "vídeo" de <50KB suele ser un init segment de fMP4
   // (metadata sin mdat). No encolar un archivo roto.
   if (item.method === "init" || (item.sizeKB !== null && item.sizeKB !== undefined && item.sizeKB > 0 && item.sizeKB < 50)) {
-    statusText.textContent = "Este elemento es metadata de stream (init segment), no un vídeo. Descarga el manifiesto/stream completo.";
+    statusText.textContent = t("st_init_segment_explained");
     return;
   }
   statusText.textContent = t("st_downloading_queue", { name: dlName });
@@ -3350,16 +3350,16 @@ async function downloadInPageFallback(item) {
       120000
     );
     if (res?.ok) {
-      statusText.textContent = "Descargado vía el navegador (con Referer de la página).";
+      statusText.textContent = t("st_sw_fallback_done");
       recordHistory(item);
       return;
     }
     if (!/^http/.test(item.url)) {
-      statusText.textContent = res?.error ? `No se pudo descargar: ${res.error}` : "No se pudo descargar.";
+      statusText.textContent = res?.error ? t("st_failed_error", { error: res.error }) : t("st_failed_plain");
       return;
     }
     // Nivel B: el SW no pudo (cookies HttpOnly / DNR no aplica) — capturar desde la página.
-    statusText.textContent = `Descarga directa falló — capturando ${itemName(item)} desde la página…`;
+    statusText.textContent = t("st_direct_failed_capturing", { name: itemName(item) });
     const res2 = await withTimeout(
       chrome.runtime.sendMessage({
         type: "capture-in-page",
@@ -3370,13 +3370,13 @@ async function downloadInPageFallback(item) {
       120000
     );
     if (res2?.ok) {
-      statusText.textContent = "Descargado desde la página (con sesión).";
+      statusText.textContent = t("st_page_session_done");
       recordHistory(item);
     } else {
-      statusText.textContent = res2?.error ? `No se pudo descargar: ${res2.error}` : "No se pudo descargar desde la página.";
+      statusText.textContent = res2?.error ? t("st_failed_error", { error: res2.error }) : t("st_page_download_failed");
     }
   } catch (e) {
-    statusText.textContent = `No se pudo capturar: ${String(e.message || e)}`;
+    statusText.textContent = t("st_capture_failed", { error: String(e.message || e) });
   }
 }
 
@@ -3470,14 +3470,14 @@ async function dlRunDashJob(job) {
     if (job.paused) {
       job.status = "paused";
       dlBroadcast();
-      job._resolve?.({ ok: false, error: "en pausa" });
+      job._resolve?.({ ok: false, error: t("job_paused") });
       job._resolve = null;
       return;
     }
     job.status = "error";
     job.error = String(e?.message || e);
     dlReportIndicator(job, "error");
-    statusText.textContent = `Ruta rápida DASH falló: ${job.error}`;
+    statusText.textContent = t("st_dash_fast_failed", { error: job.error });
     job._resolve?.({ ok: false, error: job.error });
     job._resolve = null;
   }
@@ -3626,8 +3626,11 @@ async function dlRunHlsJob(job) {
     dlBroadcast();
     const mb = (result.bytes / 1048576).toFixed(1);
     const withAudio = result.blob ? await blobHasAudioTrack(result.blob) : result.hasAudio !== false;
-    statusText.textContent = `Descargado por ruta rápida: ${result.segments} segmentos, ${mb} MB${result.encrypted ? " (AES-128 descifrado)" : ""}${result.hasDiscontinuity ? " ATENCIÓN: el stream tiene discontinuidades (varios periodos) — el MP4 concatenado puede reproducirse mal en algunos reproductores; para garantía total usa el companion/yt-dlp." : ""}.` +
-      (withAudio ? "" : " ATENCIÓN: sin pista de audio (esta variante separa el audio — usa las calidades con el companion para unirlo).");
+        statusText.textContent =
+      t("st_fast_done", { segments: result.segments, mb }) +
+      (result.encrypted ? t("st_fast_encrypted") : "") +
+      (result.hasDiscontinuity ? t("st_fast_discontinuity") : "") +
+      (withAudio ? "" : t("st_no_audio_warn"));
     recordHistory(job.item);
     job._resolve?.({ ok: true });
     job._resolve = null;
@@ -3637,7 +3640,7 @@ async function dlRunHlsJob(job) {
       // Sin limpiar las reglas DNR por host: la reanudación las reutiliza.
       job.status = "paused";
       dlBroadcast();
-      job._resolve?.({ ok: false, error: "en pausa" });
+      job._resolve?.({ ok: false, error: t("job_paused") });
       job._resolve = null;
       return;
     }
@@ -3653,7 +3656,7 @@ async function dlRunHlsJob(job) {
     job.status = "error";
     job.error = String(e?.message || e);
     dlReportIndicator(job, "error");
-    statusText.textContent = `Ruta rápida falló: ${job.error}`;
+    statusText.textContent = t("st_fast_failed", { error: job.error });
     job._resolve?.({ ok: false, error: job.error });
     job._resolve = null;
   }
@@ -3695,11 +3698,11 @@ function openManifestQuality(item, parsed) {
   const native = parsed.native !== false; // por defecto se asume host disponible
   qualityStatus.textContent = hasAudio
     ? native
-      ? "Calidades del manifiesto (DASH). Elige el vídeo: se descargará junto con el audio de mayor calidad y se unirá con ffmpeg."
-      : "DASH con audio separado y host nativo no instalado: se descargará solo el vídeo (sin audio) por la ruta rápida del navegador."
+      ? t("quality_dash_intro")
+      : t("quality_dash_noaudio")
     : native
-      ? "Calidades del manifiesto (parseadas sin yt-dlp). Elige una para descargarla con el host nativo (ffmpeg)."
-      : "Calidades del manifiesto. El host nativo no está instalado: se usará la ruta rápida del navegador (sin ffmpeg).";
+      ? t("quality_parsed_intro")
+      : t("quality_nohost_intro");
   qualityStatus.className = "proc-status";
   qualityRun.disabled = true;
   for (const q of parsed.qualities) {
@@ -3711,7 +3714,7 @@ function openManifestQuality(item, parsed) {
     rb.value = q.id;
     rb.checked = true;
     const span = document.createElement("span");
-    span.textContent = q.audioUrl ? `${q.label} (audio en pista separada — se une con el companion) — ${q.url}` : `${q.label} — ${q.url}`;
+    span.textContent = q.audioUrl ? `${q.label} ${t("quality_audio_separate_suffix")} — ${q.url}` : `${q.label} — ${q.url}`;
     label.append(rb, span);
     label.addEventListener("click", () => {
       qualityRun.disabled = false;
@@ -3824,13 +3827,13 @@ function dlCancel(job) {
   try { job.ac?.abort(); } catch {}
   if (job.kind === "hls" || job.kind === "dash") {
     if (job._resolve) {
-      job._resolve({ ok: false, error: "cancelado por el usuario" });
+      job._resolve({ ok: false, error: t("job_cancelled_lower") });
       job._resolve = null;
     }
     // El catch de dlRunHlsJob fija status/error al propagar el abort.
   } else {
     job.status = "error";
-    job.error = "Cancelado por el usuario";
+    job.error = t("job_cancelled");
     job.failed = true;
     dlCleanupJobStorage(job).catch(() => {});
     dlClearDnr(job);
@@ -3945,7 +3948,7 @@ async function restoreDlJobs() {
         received: 0,
         total: s.total || 0,
         error: wasActive
-          ? "El panel se cerró durante la descarga. Reanuda: se reinicia desde cero (los bytes en memoria se perdieron)."
+          ? t("job_restored_error")
           : s.error || null,
         dnrUrl: null,
         indicator: null,
@@ -4064,7 +4067,7 @@ async function dlRunJob(job) {
       // la causa real — nunca entregar un "vídeo" que es HTML.
       const probeCt = (probe.headers.get("content-type") || "").toLowerCase();
       if (/text\/html|application\/xhtml/i.test(probeCt)) {
-        throw new Error("El servidor devolvió una página HTML en lugar del archivo (protección anti-hotlink o sesión requerida).");
+        throw new Error(t("err_html_instead_of_file"));
       }
 
       if (!acceptRanges || total <= DL_CHUNK || /^blob:|^data:/.test(job.url)) {
@@ -4108,7 +4111,7 @@ async function dlRunJob(job) {
               try { await singleTmpDir.removeEntry(singleTmpName); } catch {}
               throw streamErr;
             }
-            if (readTotal === 0) throw new Error("El servidor no devolvió datos");
+            if (readTotal === 0) throw new Error(t("err_no_data"));
             blob = await handle.getFile();
             job.total = readTotal;
           } catch (e) {
@@ -4120,7 +4123,7 @@ async function dlRunJob(job) {
           }
         }
         if (!blob) blob = await res.blob();
-        if (blob.size === 0) throw new Error("El servidor no devolvió datos");
+        if (blob.size === 0) throw new Error(t("err_no_data"));
         job.received = blob.size;
         job.total = blob.size;
         dlBroadcast();
@@ -4150,7 +4153,7 @@ async function dlRunJob(job) {
     while (job.nextChunk < job.count && !job.failed) {
       if (job.cancelled) {
         job.status = "error";
-        job.error = "Cancelado por el usuario";
+        job.error = t("job_cancelled");
         dlClearDnr(job);
         dlReportIndicator(job, "error");
         dlBroadcast();
@@ -4177,7 +4180,7 @@ async function dlRunJob(job) {
     }
     if (job.cancelled) {
       job.status = "error";
-      job.error = "Cancelado por el usuario";
+      job.error = t("job_cancelled");
       dlClearDnr(job);
       dlReportIndicator(job, "error");
       dlBroadcast();
@@ -4196,7 +4199,7 @@ async function dlRunJob(job) {
         job.status = "done";
         dlClearDnr(job);
         dlReportIndicator(job, "done");
-        statusText.textContent = `Descargado vía el navegador (con Referer de la página): ${job.name}`;
+        statusText.textContent = t("st_sw_fallback_named", { name: job.name });
         dlBroadcast();
         return;
       }
@@ -4219,7 +4222,7 @@ async function dlRunJob(job) {
       job.status = "done";
       dlClearDnr(job);
       dlReportIndicator(job, "done");
-      statusText.textContent = `Descargado vía el navegador (con Referer de la página): ${job.name}`;
+      statusText.textContent = t("st_sw_fallback_named", { name: job.name });
       dlBroadcast();
       return;
     }
@@ -4247,7 +4250,7 @@ async function dlFetchChunk(job) {
         // cuerpo entero se ensamblaría desalineado en este chunk (el bug de
         // corrupción silenciosa DL-17). Sin 206 no hay chunk válido.
         if (res.status !== 206) {
-          throw new Error(res.status === 200 ? "HTTP 200: el servidor ignoró el Range (no soporta descargas parciales)" : `HTTP ${res.status}`);
+          throw new Error(res.status === 200 ? t("err_range_ignored") : `HTTP ${res.status}`);
         }
         const buf = await res.arrayBuffer();
         const verdict = OperantMedia.validateRangeChunk({
@@ -4261,8 +4264,8 @@ async function dlFetchChunk(job) {
         if (!verdict.ok) {
           throw new Error(
             verdict.reason === "range-ignored"
-              ? "HTTP 200: el servidor ignoró el Range (no soporta descargas parciales)"
-              : `Chunk ${index} inválido (${verdict.reason}: ${buf.byteLength}/${expected} bytes)`
+              ? t("err_range_ignored")
+              : t("err_chunk_invalid", { index, reason: verdict.reason, got: buf.byteLength, expected })
           );
         }
         if (job.total > DL_OPFS_MIN) {
@@ -4298,7 +4301,7 @@ async function dlFetchChunk(job) {
     job.nextChunk = index;
     if (job.cancelled) {
       job.failed = true;
-      job.error = "Cancelado por el usuario";
+      job.error = t("job_cancelled");
     } else if (!job.paused && !job.ac.signal.aborted) {
       job.failed = true;
       job.error = String(err.message || err);
@@ -4334,16 +4337,16 @@ async function dlFinish(job, chunks) {
     const partSizes = [];
     for (let i = 0; i < job.count; i++) {
       const sz = dlChunkSize(job, i);
-      if (!sz) throw new Error(`Chunk ${i} ausente en el ensamble`);
+      if (!sz) throw new Error(t("err_chunk_missing", { i }));
       const expected = i < job.count - 1 ? DL_CHUNK : job.total - i * DL_CHUNK;
       if (sz !== expected) {
-        throw new Error(`Chunk ${i} con tamaño inesperado (${sz}/${expected} bytes)`);
+        throw new Error(t("err_chunk_unexpected_size", { i, sz, expected }));
       }
       partSizes.push(sz);
       total += sz;
     }
     if (job.total > 0 && total !== job.total) {
-      throw new Error(`Tamaño ensamblado (${total}) distinto del declarado (${job.total})`);
+      throw new Error(t("err_assembly_total_mismatch", { total, declared: job.total }));
     }
     const parts = [];
     for (let i = 0; i < job.count; i++) {
@@ -4352,13 +4355,13 @@ async function dlFinish(job, chunks) {
       } else {
         const file = await dlOpfsReadPart(job, i);
         if (!file || file.size !== partSizes[i]) {
-          throw new Error(`Chunk ${i} no recuperable desde el almacenamiento local`);
+          throw new Error(t("err_chunk_unrecoverable", { i }));
         }
         parts.push(file);
       }
     }
     const blob = new Blob(parts, { type: "application/octet-stream" });
-    if (blob.size !== total) throw new Error("El blob ensamblado no coincide con la suma de chunks");
+    if (blob.size !== total) throw new Error(t("err_blob_assembly_mismatch"));
     await dlDeliver(blob, job);
     job.status = "done";
     recordJobHistory(job);
@@ -4403,7 +4406,7 @@ btnPickDir.addEventListener("click", async () => {
     fsDirName.textContent = handle.name;
     btnClearFsDir.hidden = false;
     await window.OperantFsTarget?.saveDirHandle(handle);
-    statusText.textContent = `Carpeta destino: ${handle.name} (las descargas por cola, HLS, DASH y grabaciones se guardarán ahí).`;
+    statusText.textContent = t("st_fs_dir_chosen", { name: handle.name });
   } catch {
     /* cancelado por el usuario: sin cambio */
   }
@@ -4524,15 +4527,15 @@ async function downloadZip() {
   const urls = state.selected.size > 0 ? [...state.selected] : lastFiltered.map((it) => it.url);
   const total = urls.length;
   if (total === 0) return;
-  statusText.textContent = `Comprimiendo ${total} archivos…`;
+  statusText.textContent = t("st_zip_compressing", { n: total });
   btnZip.disabled = true;
 
   const { okCount, failCount, skipped, blob } = await buildZipFromUrls(urls);
 
   if (!blob) {
     statusText.textContent = skipped > 0
-      ? `Ningún archivo pudo descargarse al zip (${skipped} eran streams/blob: — descárgalos individualmente).`
-      : "Ningún archivo pudo descargarse (CORS).";
+      ? t("err_zip_none_streams", { n: skipped })
+      : t("err_zip_none_cors");
     btnZip.disabled = false;
     return;
   }
@@ -4541,9 +4544,9 @@ async function downloadZip() {
     const objUrl = URL.createObjectURL(blob);
     await chrome.downloads.download({ url: objUrl, filename: "operant.zip", conflictAction: "uniquify" });
     setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
-    statusText.textContent = `Zip creado (${okCount} ok${failCount ? `, ${failCount} fallidos` : ""}${skipped ? `, ${skipped} streams/blob: excluidos` : ""}).`;
+    statusText.textContent = t("st_zip_created", { ok: okCount, failed: failCount ? t("zip_failed_suffix", { n: failCount }) : "", skipped: skipped ? t("zip_skipped_suffix", { n: skipped }) : "" });
   } catch {
-    statusText.textContent = "Error al generar el zip.";
+    statusText.textContent = t("err_zip_generate");
   }
   btnZip.disabled = false;
 }
@@ -4552,13 +4555,13 @@ async function downloadWithYtdl(item) {
   // Guard honesto: yt-dlp necesita una URL pública; un blob: de la página o
   // un data: no son resolubles por el extractor.
   if (/^(blob|data):/i.test(item.url)) {
-    statusText.textContent = "yt-dlp necesita una URL pública: este elemento es un stream en memoria (blob:) de la página. Descárgalo desde la card.";
+    statusText.textContent = t("st_ytdlp_blob_warning");
     return;
   }
-  statusText.textContent = `Consultando calidades de ${itemName(item)}…`;
+  statusText.textContent = t("st_consulting_qualities", { name: itemName(item) });
   const res = await chrome.runtime.sendMessage({ type: "ytdl-list-formats", url: item.url });
   if (!res?.ok) {
-    statusText.textContent = res?.error || "Error al consultar calidades.";
+    statusText.textContent = res?.error || t("err_qualities_fetch");
     return;
   }
   qualityItem = item;
@@ -4581,7 +4584,7 @@ function renderFormats(formats) {
   qualityList.textContent = "";
   qualityFormats = formats;
   if (!formats.length) {
-    qualityStatus.textContent = "yt-dlp no reportó formatos; se usará la máxima calidad por defecto.";
+    qualityStatus.textContent = t("st_ytdlp_no_formats");
     qualityStatus.className = "proc-status err";
     qualityRun.disabled = false;
     return;
@@ -4594,7 +4597,7 @@ function renderFormats(formats) {
   rb.value = "";
   rb.checked = true;
   const span = document.createElement("span");
-  span.textContent = "Máxima calidad (bestvideo*+bestaudio)";
+  span.textContent = t("quality_best_label");
   best.append(rb, span);
   qualityList.appendChild(best);
   for (const f of formats) {
@@ -4632,7 +4635,7 @@ qualityRun.addEventListener("click", async () => {
       // de herramientas (podía no estar inicializado y bloqueaba descargas
       // con companion presente).
       const bestAudio = audio.reduce((a, b) => (Number(b.id) > Number(a.id) ? b : a));
-      statusText.textContent = `DASH: descargando vídeo (${q.label}) + audio y uniéndolos…`;
+      statusText.textContent = t("st_dash_downloading", { label: q.label });
       const res = await chrome.runtime.sendMessage({
         type: "ffmpeg-op",
         url: q.url,
@@ -4645,38 +4648,38 @@ qualityRun.addEventListener("click", async () => {
           audioSegments: buildSegList(bestAudio),
         },
       });
-      if (!res?.ok) statusText.textContent = res?.error || "Error al unir vídeo+audio (DASH).";
+      if (!res?.ok) statusText.textContent = res?.error || t("err_dash_mux");
       return;
     }
 
     // HLS: variante con audio en pista SEPARADA (X/Twitter, YouTube Live) —
     // el navegador no puede muxearla → companion (decidido por respuesta real).
     if (q.audioUrl) {
-      statusText.textContent = `Descargando vídeo + audio (HLS) y uniéndolos con el companion (${q.label})…`;
+      statusText.textContent = t("st_hls_mux_downloading_label", { label: q.label });
       const res = await chrome.runtime.sendMessage({
         type: "ffmpeg-op",
         url: q.url,
         op: "hls-dash",
         options: { audioUrl: q.audioUrl, filename: downloadName(item, visibleIndexOf(item)) },
       });
-      if (!res?.ok) statusText.textContent = res?.error || "Error al procesar el manifiesto.";
+      if (!res?.ok) statusText.textContent = res?.error || t("err_manifest_process");
       return;
     }
 
     // Variante MUXED (audio+video en los segmentos): la RUTA RÁPIDA DEL
     // NAVEGADOR es la vía principal (entrega verificada); el companion solo
     // como fallback si falla.
-    statusText.textContent = `Ruta rápida del navegador (${q.label})…`;
+    statusText.textContent = t("st_browser_fast_route", { label: q.label });
     const r = await runHlsFast(item, q.url);
     if (r?.ok) return;
-    statusText.textContent = `Ruta rápida falló (${r?.error || "?"}) — reintentando con el companion…`;
+    statusText.textContent = t("st_fast_retry_companion", { error: r?.error || "?" });
     const res = await chrome.runtime.sendMessage({
       type: "ffmpeg-op",
       url: q.url,
       op: "hls-dash",
       options: { sourceUrl, filename: downloadName(item, visibleIndexOf(item)) },
     });
-    if (!res?.ok) statusText.textContent = res?.error || "Error al procesar el manifiesto.";
+    if (!res?.ok) statusText.textContent = res?.error || t("err_manifest_process");
     return;
   }
 
@@ -4684,14 +4687,14 @@ qualityRun.addEventListener("click", async () => {
   const selected = qualityList.querySelector('input[name="fmt"]:checked');
   const fmtId = selected ? selected.value : "";
   qualityDialog.close();
-  statusText.textContent = `yt-dlp: descargando ${downloadName(qualityItem, visibleIndexOf(qualityItem))}${fmtId ? ` (formato ${fmtId})` : " (máx. calidad)"}…`;
+  statusText.textContent = t("st_ytdl_downloading", { name: downloadName(qualityItem, visibleIndexOf(qualityItem)), suffix: fmtId ? t("quality_format_suffix", { fmt: fmtId }) : t("quality_suffix_max") });
   const res = await chrome.runtime.sendMessage({
     type: "ytdl-download",
     url: qualityItem.url,
     filename: downloadName(qualityItem, visibleIndexOf(qualityItem)),
     format: fmtId,
   });
-  if (!res?.ok) statusText.textContent = res?.error || "Error al lanzar yt-dlp.";
+  if (!res?.ok) statusText.textContent = res?.error || t("err_ytdlp_launch");
 });
 
 // --- Postprocesado con ffmpeg nativo (vía host, sin WASM) ---
@@ -4703,7 +4706,7 @@ function populateProcSource() {
   procSource.textContent = "";
   const none = document.createElement("option");
   none.value = "";
-  none.textContent = "Elegir un medio de la página…";
+  none.textContent = t("proc_choose_medium");
   procSource.appendChild(none);
   // El host descarga por URL: los blob: (memoria de la página) no son
   // procesables — se excluyen del selector en lugar de fallar después.
@@ -4726,13 +4729,13 @@ procOp.addEventListener("change", () => {
 
 async function runProcessor() {
   if (!procUrl) {
-    procStatus.textContent = "Elige un medio de la página primero.";
+    procStatus.textContent = t("err_proc_choose_first");
     procStatus.className = "proc-status err";
     return;
   }
   procRun.disabled = true;
   procBar.value = 0;
-  procStatus.textContent = "Enviando al host nativo…";
+  procStatus.textContent = t("st_sending_native");
   procStatus.className = "proc-status busy";
   try {
     const res = await chrome.runtime.sendMessage({
@@ -4742,7 +4745,7 @@ async function runProcessor() {
       options: { crf: Number(procQuality.value) || 28 },
     });
     if (!res?.ok) throw new Error(res?.error || "error");
-    procStatus.textContent = "Descargando + procesando en tu PC…";
+    procStatus.textContent = t("st_downloading_processing_pc");
   } catch (err) {
     procStatus.textContent = `Error: ${err.message}`;
     procStatus.className = "proc-status err";
@@ -4753,7 +4756,7 @@ async function runProcessor() {
 btnProcess.addEventListener("click", () => {
   populateProcSource();
   procQualityField.hidden = !FFMPEG_OPS_NEEDING_QUALITY.has(procOp.value);
-  procStatus.textContent = "El procesado ocurre en tu PC con el ffmpeg del host nativo (rápido, todos los codecs). El resultado se guarda en ~/Downloads/Operant/.";
+  procStatus.textContent = t("proc_status");
   procStatus.className = "proc-status";
   procBar.value = 0;
   procDialog.showModal();
@@ -4815,7 +4818,7 @@ function renderDlJobs() {
     } else {
       st.textContent = j.status === "done" ? "✓"
         : j.status === "error" ? `error: ${j.error || "?"}`
-        : j.status === "paused" ? `en pausa · ${size} · ${j.progress}%`
+        : j.status === "paused" ? t("dl_paused_status", { size, pct: j.progress })
         : `${size} · ${j.progress}%`;
     }
     head.append(name, st);
@@ -4869,7 +4872,7 @@ function renderDlJobs() {
   }
   const pct = sumTotal > 0 ? Math.round((sumReceived / sumTotal) * 100) : 0;
   dlTotalBar.value = pct;
-  dlTotalText.textContent = `${done} completadas · ${failed} con error · agregado ${pct}%`;
+  dlTotalText.textContent = t("dl_total_summary", { done, failed, pct });
 }
 
 btnDl.addEventListener("click", async () => {
@@ -4921,9 +4924,9 @@ async function requestState() {
     // los items: conservar el último estado conocido evita el "Sin resultados"
     // falso con contador lleno.
     if (state.items.length > 0) {
-      statusText.textContent = `Fondo no disponible — mostrando ${state.items.length} medios del último escaneo`;
+      statusText.textContent = t("st_sw_unreachable_show", { n: state.items.length });
     } else {
-      statusText.textContent = "No se pudo contactar con el servicio de fondo. Recarga la extensión.";
+      statusText.textContent = t("st_sw_unreachable_none");
     }
   }
   loading = false;
@@ -5056,7 +5059,7 @@ function renderTools() {
   } else {
     if (banner) banner.className = "companion-banner connected";
     if (title) title.textContent = "Operant Companion: Conectado (Rust)";
-    if (desc) desc.textContent = "yt-dlp y ffmpeg vinculados correctamente a través de Native Messaging.";
+    if (desc) desc.textContent = t("st_companion_linked");
     if (pulse) pulse.className = "companion-pulse on";
     if (btnReconnect) btnReconnect.hidden = true;
   }
@@ -5072,33 +5075,33 @@ function renderTools() {
     if (uninstBtn) uninstBtn.hidden = true;
 
     if (!state.native.installed) {
-      stateEl.textContent = "host no instalado";
+      stateEl.textContent = t("tools_host_missing");
       stateEl.className = "tool-state err";
       btn.hidden = true;
-      note.textContent = "Ejecuta operant-host.exe (descargado de Releases) con doble clic, una sola vez.";
+      note.textContent = t("tools_host_hint");
       continue;
     }
     if (info.unknown && !info.installed && !info.version) {
-      stateEl.textContent = "no detectado";
+      stateEl.textContent = t("tools_not_detected");
       stateEl.className = "tool-state warn";
       btn.hidden = false;
-      btn.textContent = "Instalar";
+      btn.textContent = t("btn_install");
       btn.disabled = false;
-      note.textContent = "Instalar en ~/Operant/bin/";
+      note.textContent = t("tools_install_in_bin");
       continue;
     }
     if (info.status !== "installed") {
-      stateEl.textContent = "no instalado";
+      stateEl.textContent = t("tools_not_installed");
       stateEl.className = "tool-state err";
       btn.hidden = false;
-      btn.textContent = "Instalar";
+      btn.textContent = t("btn_install");
       btn.disabled = false;
-      note.textContent = info.latestVersion ? `última versión: ${info.latestVersion}` : "Instalar en ~/Operant/bin/";
+      note.textContent = info.latestVersion ? t("tools_latest_version", { v: info.latestVersion }) : t("tools_install_in_bin");
       continue;
     }
 
     const isApp = info.source === "app";
-    stateEl.textContent = `v${info.version || "?"} (${isApp ? "Operant" : "sistema"})`;
+    stateEl.textContent = t("tools_version_source", { version: info.version || "?", source: isApp ? "Operant" : t("tools_system") });
     stateEl.className = "tool-state ok";
 
     // Si fue instalado por Operant en ~/Operant/bin/, mostrar opción de desinstalar.
@@ -5111,25 +5114,25 @@ function renderTools() {
     }
 
     if (info.updateAvailable && info.latestVersion) {
-      stateEl.textContent = `v${info.version} → ${info.latestVersion} disponible`;
+      stateEl.textContent = t("tools_update_available", { version: info.version, latest: info.latestVersion });
       stateEl.className = "tool-state warn";
       btn.hidden = false;
-      btn.textContent = "Actualizar";
+      btn.textContent = t("tools_update_btn");
       btn.disabled = false;
-      note.textContent = isApp ? "Instalado por Operant (~/Operant/bin/)" : "✓ Detectado en tu sistema (PATH)";
+      note.textContent = isApp ? t("tools_installed_by_operant") : t("tools_detected_path");
     } else if (info.updateCheckError) {
-      stateEl.textContent = `v${info.version} · no se pudo comprobar actualizaciones`;
+      stateEl.textContent = t("tools_version_no_check", { version: info.version });
       stateEl.className = "tool-state warn";
       btn.hidden = true;
-      note.textContent = isApp ? "Instalado por Operant (~/Operant/bin/)" : "✓ Detectado en tu sistema (PATH)";
+      note.textContent = isApp ? t("tools_installed_by_operant") : t("tools_detected_path");
     } else if (isApp && tool === "ffmpeg") {
       btn.hidden = false;
-      btn.textContent = "Reinstalar";
+      btn.textContent = t("tools_reinstall_btn");
       btn.disabled = false;
-      note.textContent = "Instalado por Operant (~/Operant/bin/)";
+      note.textContent = t("tools_installed_by_operant");
     } else {
       btn.hidden = true;
-      note.textContent = isApp ? "Instalado por Operant (~/Operant/bin/)" : "✓ Detectado en tu sistema (PATH)";
+      note.textContent = isApp ? t("tools_installed_by_operant") : t("tools_detected_path");
     }
     if (phase.textContent && !phase.textContent.includes("desinstalado")) setToolProgress(tool, 0);
   }
@@ -5143,7 +5146,7 @@ async function toolAction(tool, action) {
   setToolProgress(tool, 1);
   const phaseEl = document.getElementById(`phase-${tool}`);
   if (phaseEl) {
-    phaseEl.textContent = action === "uninstall" ? "Desinstalando…" : action === "install" ? "Descargando…" : "Actualizando…";
+    phaseEl.textContent = action === "uninstall" ? t("tools_phase_uninstall") : action === "install" ? t("tools_phase_download") : t("tools_phase_update");
     phaseEl.style.color = "";
   }
   let res = null;
@@ -5154,7 +5157,7 @@ async function toolAction(tool, action) {
   }
   if (!res?.ok) {
     if (phaseEl) {
-      phaseEl.textContent = res?.error || "Error al comunicarse con el host.";
+      phaseEl.textContent = res?.error || t("err_host_comm");
       phaseEl.style.color = "var(--danger)";
     }
     if (btn) btn.disabled = false;
@@ -5277,7 +5280,7 @@ async function startScreenRecord() {
     return;
   }
   if (typeof MediaRecorder === "undefined") {
-    statusText.textContent = "La grabación de pantalla no está disponible en este navegador.";
+    statusText.textContent = t("sr_unavailable");
     return;
   }
   // El permiso va PRIMERO: concede el namespace chrome.tabCapture (sin él
@@ -5292,16 +5295,16 @@ async function startScreenRecord() {
     granted = false;
   }
   if (!granted) {
-    statusText.textContent = "Permiso de captura de pantalla denegado: sin él no se puede grabar la pestaña.";
+    statusText.textContent = t("sr_denied");
     return;
   }
   if (!chrome.tabCapture?.capture) {
-    statusText.textContent = "La grabación de pantalla no está disponible en este navegador.";
+    statusText.textContent = t("sr_unavailable");
     return;
   }
   const mime = screenRecMime();
   if (!mime) {
-    statusText.textContent = "MediaRecorder no soporta ningún formato de grabación en este navegador.";
+    statusText.textContent = t("sr_no_format");
     return;
   }
   const stream = await new Promise((resolve, reject) => {
@@ -5322,7 +5325,7 @@ async function startScreenRecord() {
       done(null, e);
     }
   }).catch((e) => {
-    statusText.textContent = `No se pudo capturar la pestaña: ${String(e?.message || e)}`;
+    statusText.textContent = t("sr_capture_failed", { error: String(e?.message || e) });
     return null;
   });
   if (!stream) return;
@@ -5390,7 +5393,7 @@ async function startScreenRecord() {
   } catch (e) {
     stream.getTracks().forEach((tr) => { try { tr.stop(); } catch {} });
     dlJobs.delete(job.id);
-    statusText.textContent = `No se pudo iniciar MediaRecorder: ${String(e?.message || e)}`;
+    statusText.textContent = t("sr_recorder_init_failed", { error: String(e?.message || e) });
     return;
   }
   rec.recorder = recorder;
@@ -5405,18 +5408,18 @@ async function startScreenRecord() {
     }
     dlBroadcast();
   };
-  recorder.onerror = () => { job.error = "Error del grabador de pantalla"; };
+  recorder.onerror = () => { job.error = t("sr_recorder_error"); };
   screenRec = rec;
   btnScreenRec.classList.add("recording");
   btnScreenRec.setAttribute("aria-pressed", "true");
-  statusText.textContent = "Grabando pantalla de la pestaña… (pulsa de nuevo para parar y guardar)";
+  statusText.textContent = t("sr_recording_hint");
   try {
     recorder.start(1000);
   } catch (e) {
     screenRec = null;
     stream.getTracks().forEach((tr) => { try { tr.stop(); } catch {} });
     dlJobs.delete(job.id);
-    statusText.textContent = `No se pudo iniciar la grabación: ${String(e?.message || e)}`;
+    statusText.textContent = t("sr_start_failed", { error: String(e?.message || e) });
     return;
   }
   dlBroadcast();
@@ -5445,7 +5448,7 @@ async function stopScreenRecord(discard) {
     try { await rec.writable?.abort(); } catch {}
     await cleanupTmp();
     job.status = "error";
-    job.error = "Grabación descartada";
+    job.error = t("sr_discarded");
     dlBroadcast();
     refreshDlDialog();
     return;
@@ -5461,17 +5464,17 @@ async function stopScreenRecord(discard) {
     } else {
       blob = new Blob(rec.parts || [], { type: rec.recorder?.mimeType || "video/webm" });
     }
-    if (!blob || blob.size === 0) throw new Error("La grabación quedó vacía");
+    if (!blob || blob.size === 0) throw new Error(t("sr_empty"));
     job.received = blob.size;
     job.total = blob.size;
     await dlDeliver(blob, job);
     job.status = "done";
     recordJobHistory(job);
-    statusText.textContent = `Grabación guardada: ${job.finalName || job.name} (${formatBytes(blob.size)})`;
+    statusText.textContent = t("sr_saved", { name: job.finalName || job.name, size: formatBytes(blob.size) });
   } catch (e) {
     job.status = "error";
     job.error = String(e?.message || e);
-    statusText.textContent = `La grabación no se pudo guardar: ${job.error}`;
+    statusText.textContent = t("sr_save_failed", { error: job.error });
   }
   await cleanupTmp();
   dlBroadcast();
@@ -5502,7 +5505,7 @@ btnRecord.addEventListener("click", async () => {
     .sendMessage({ type: "record-start", tabId: state.tabId })
     .catch((e) => ({ ok: false, error: String(e) }));
   if (!r?.ok) {
-    statusText.textContent = r?.error || "No se pudo iniciar la grabación.";
+    statusText.textContent = r?.error || t("st_rec_start_failed");
   }
 });
 
@@ -5525,7 +5528,7 @@ btnRefresh.addEventListener("click", async () => {
     statusText.textContent = `${t("st_detected_count", { n: state.items.length })}`;
     render();
   } else {
-    statusText.textContent = "No se pudo re-escanear (página no escaneable).";
+    statusText.textContent = t("st_rescan_failed");
   }
 });
 
@@ -5724,7 +5727,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     // Progreso de la ruta rápida ejecutada EN EL SW (fallback del overlay):
     // solo reflejar en la barra de estado; los jobs del panel llevan su progreso.
     if (msg.total > 0) {
-      statusText.textContent = `Ruta rápida (SW): ${msg.done}/${msg.total} segmentos…`;
+      statusText.textContent = t("st_sw_fast_progress", { done: msg.done, total: msg.total });
     }
     sendResponse({ ok: true });
     return;
@@ -5740,7 +5743,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const data = msg.data;
         // Cota previa a la conversión (este sink legacy convierte en el panel).
         if ((Array.isArray(data) && data.length > 128 * 1024 * 1024) || (typeof data === "string" && data.length > 175 * 1024 * 1024)) {
-          throw new Error("El blob supera el límite de entrega (128 MB)");
+          throw new Error(t("err_blob_limit"));
         }
         const mime = msg.mime || "application/octet-stream";
         let bytes;
@@ -5760,11 +5763,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           bytes = new Uint8Array(bin.length);
           for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         } else {
-          throw new Error("El blob no llegó en un formato válido");
+          throw new Error(t("err_blob_format"));
         }
         const blob = new Blob([bytes], { type: mime });
         await dlDeliverBlob(blob, msg.filename || "descarga.mp4");
-        statusText.textContent = "Descargado desde la página (con sesión).";
+        statusText.textContent = t("st_page_session_done");
         sendResponse({ ok: true });
       } catch (e) {
         sendResponse({ ok: false, error: String(e) });
@@ -5805,7 +5808,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     state.items = [];
     loading = true;
     render();
-    statusText.textContent = "Escaneando la nueva página…";
+    statusText.textContent = t("st_scanning_new_page");
     return;
   }
   if (msg.type === "scan-progress" && msg.tabId === state.tabId) {
@@ -5821,12 +5824,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     recAssembleJobId = msg.jobId || null;
     btnRecord.classList.toggle("recording", recState === "recording" || recState === "starting");
     btnRecord.setAttribute("aria-pressed", String(recState === "recording" || recState === "starting"));
-    if (recState === "starting") statusText.textContent = "Iniciando grabación de buffers MSE…";
+    if (recState === "starting") statusText.textContent = t("rec_starting");
     else if (recState === "recording") statusText.textContent = `Grabando… ${formatBytes(msg.bytes || 0)} · ${msg.segments || 0} segmentos`;
-    else if (recState === "transferring") statusText.textContent = "Entregando buffers al host nativo…";
-    else if (recState === "assembling") statusText.textContent = "Ensamblando la grabación con ffmpeg…";
+    else if (recState === "transferring") statusText.textContent = t("rec_delivering");
+    else if (recState === "assembling") statusText.textContent = t("rec_assembling");
     else if (recState === "error") {
-      statusText.textContent = `Grabación: ${msg.message || "error"}`;
+      statusText.textContent = t("rec_error", { message: msg.message || t("error_word") });
       recState = "idle";
     } else if (recState === "idle") statusText.textContent = "";
     return;
@@ -5853,14 +5856,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       // Progreso del ffmpeg que ensambla la grabación (el diálogo de
       // procesado no está abierto: todo va a la barra de estado).
       if (m.type === "ffmpeg-progress") {
-        statusText.textContent = `Ensamblando grabación… ${m.progress || 0}%`;
+        statusText.textContent = t("rec_assembling_pct", { pct: m.progress || 0 });
       } else if (m.type === "ffmpeg-done") {
-        statusText.textContent = `Grabación lista: ${m.name}. Guardada en ${m.output || "~/Downloads/Operant/"}.`;
+        statusText.textContent = t("rec_ready", { name: m.name, output: m.output || "~/Downloads/Operant/" });
         recState = "idle";
         btnRecord.classList.remove("recording");
         btnRecord.setAttribute("aria-pressed", "false");
       } else if (m.type === "ffmpeg-error" || m.type === "rec-error") {
-        statusText.textContent = `Grabación: ${m.message || "error"}`;
+        statusText.textContent = t("rec_error", { message: m.message || t("error_word") });
         recState = "idle";
         btnRecord.classList.remove("recording");
         btnRecord.setAttribute("aria-pressed", "false");
@@ -5872,25 +5875,25 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       const pct = line.match(/\[download\]\s+([\d.]+)%/);
       statusText.textContent = pct ? `yt-dlp: ${pct[1]}%…` : `yt-dlp: ${line.slice(0, 60)}…`;
     } else if (m.type === "done") {
-      statusText.textContent = `yt-dlp: descarga completada en ${m.folder || "Downloads/Operant"}.`;
+      statusText.textContent = t("ytdl_done_folder", { folder: m.folder || "Downloads/Operant" });
     } else if (m.type === "error") {
       statusText.textContent = `yt-dlp: ${m.message || "error"}`;
     } else if (m.type === "ffmpeg-progress") {
       procBar.value = m.progress || 0;
       procStatus.textContent = m.phase === "download"
-        ? `Descargando a tu PC… ${m.progress}%`
-        : `Procesando con ffmpeg… ${m.progress}%`;
+        ? t("st_downloading_pc_pct", { pct: m.progress })
+        : t("st_processing_ffmpeg_pct", { pct: m.progress });
       procStatus.className = "proc-status busy";
     } else if (m.type === "ffmpeg-done") {
       procBar.value = 100;
       const before = formatBytes(m.sizeBefore || 0);
       const after = formatBytes(m.sizeAfter || 0);
-      procStatus.textContent = `Listo: ${m.name} (${before} → ${after}). Guardado en ${m.output || "~/Downloads/Operant/"}.`;
+      procStatus.textContent = t("st_process_ready", { name: m.name, before, after, output: m.output || "~/Downloads/Operant/" });
       procStatus.className = "proc-status ok";
       procRun.disabled = false;
       // Reflejo SIEMPRE visible: una op encolada (overlay/calidades) no debe
       // completarse en silencio.
-      statusText.textContent = `Companion: listo — ${m.name}. Guardado en ${m.output || "~/Downloads/Operant/"}.`;
+      statusText.textContent = t("st_companion_ready", { name: m.name, output: m.output || "~/Downloads/Operant/" });
     } else if (m.type === "ffmpeg-error") {
       procStatus.textContent = `Error: ${m.message || "desconocido"}`;
       procStatus.className = "proc-status err";
@@ -5899,7 +5902,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     } else if (m.type === "formats") {
       renderFormats(m.formats || []);
     } else if (m.type === "formats-error") {
-      qualityStatus.textContent = m.message || "Error al listar formatos.";
+      qualityStatus.textContent = m.message || t("err_list_formats");
       qualityStatus.className = "proc-status err";
       qualityRun.disabled = false;
     } else if (m.type === "tool-progress") {
@@ -5919,7 +5922,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       setToolProgress(m.tool, 0);
       const phase = document.getElementById(`phase-${m.tool}`);
       if (phase) {
-        phase.textContent = `${TOOL_LABELS[m.tool] || m.tool} desinstalado de ~/Operant/bin/.`;
+        phase.textContent = t("tool_uninstalled", { tool: TOOL_LABELS[m.tool] || m.tool });
         phase.style.color = "var(--text-muted)";
       }
       const btn = document.getElementById(`btn-${m.tool}`);
