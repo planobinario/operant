@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Manifest-V3-brightgreen.svg" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/Companion-Rust%20Standalone-orange.svg" alt="Rust Native Host" />
   <img src="https://img.shields.io/badge/Engines-yt--dlp%20%7C%20ffmpeg-blue.svg" alt="Engines" />
-  <img src="https://img.shields.io/badge/Tests-10%2F10%20PASS-success.svg" alt="Tests" />
+  <img src="https://img.shields.io/badge/Tests-212-success.svg" alt="Tests" />
   <img src="https://img.shields.io/badge/License-GPL--3.0-lightgrey.svg" alt="License" />
 </p>
 
@@ -72,9 +72,13 @@ operant/
 │   ├── shared/
 │   │   ├── media-core.js              # Clasificador universal de medios y detección mágica
 │   │   ├── hls-fast.js                # Parser y descargador HLS en navegador (fMP4/TS)
+│   │   ├── filename.js                # Nombres de fichero seguros para la descarga
+│   │   ├── native-protocol.js         # Cliente del protocolo nativo v1/v2 (envelope + correlación)
 │   │   └── dl-indicator.js            # Anillo de progreso y micro-interacciones de descarga
 │   ├── vendor/
-│   │   └── jszip.min.js               # Empaquetador ZIP local sin dependencias de red
+│   │   ├── jszip.min.js               # Empaquetador ZIP local sin dependencias de red
+│   │   ├── hls.min.js                 # hls.js vendorizado (reproductor HLS)
+│   │   └── dash.all.min.js            # dash.js vendorizado (reproductor DASH)
 │   └── icons/                         # Identidad visual de la extensión (16, 48, 128 px)
 │
 ├── native-host/                       # Aplicación satélite Native Messaging
@@ -85,13 +89,16 @@ operant/
 │
 ├── native-host-rs/                    # Código fuente en Rust del Operant Companion
 │   ├── Cargo.toml                     # Configuración del paquete Cargo y dependencias
-│   └── src/                           # main.rs, installer.rs, protocol.rs, tools.rs, ytdl.rs, recorder.rs
+│   └── src/                           # main.rs, installer.rs, protocol.rs, tools.rs, ytdl.rs,
+│                                      # recorder.rs, ffmpeg_ops.rs, proc.rs
+│
+├── TESTING.md                         # Instantánea histórica de la batería (raíz, no en tests/)
 │
 └── tests/                             # Batería exhaustiva de pruebas funcionales
     ├── run-verification.js            # Runner automatizado con Chrome for Testing (10/10 PASS)
     ├── host-e2e.py                    # Suite de validación del host nativo (11/11 PASS)
     ├── fixtures-server.js             # Servidor local de casos de prueba deterministas
-    └── TESTING.md                     # Documentación completa de resultados y auditoría
+    └── chrome-version.txt             # Build de Chrome for Testing pinneado para los harnesses
 ```
 
 ---
@@ -140,7 +147,7 @@ operant/
 |---|---|
 | `npm run dev` | Lanza una instancia aislada de Chromium con la extensión cargada y recarga automática. |
 | `npm run dev:firefox` | Compila el manifiesto compatible y lanza Firefox con la extensión. |
-| `npm run build` | Empaqueta la extensión para producción en `web-ext-artifacts/operant_*.zip`. |
+| `npm run build` | Empaqueta la extensión para producción en `web-ext-artifacts/chromium/` (`build:firefox` en `web-ext-artifacts/firefox/`). |
 | `npm run test:verify` | Ejecuta la batería de pruebas locales deterministas (10 suites en Chrome for Testing). |
 | `npm run test:verify:public` | Ejecuta las pruebas locales más 5 validaciones sobre sitios web públicos reales. |
 | `npm test` | Puerta rápida y **hermética**: sintaxis, 210 tests unitarios, coherencia del manifest, escaneo de secretos, coherencia del extension ID y de la versión. No necesita ningún build previo. |
@@ -149,6 +156,8 @@ operant/
 | `npm run test:firefox` | Ejecuta la build de Firefox en un **Gecko real** y comprueba que instala el add-on sin errores de JS. |
 | `npm run check:manifest` | Comprueba que los permisos declarados se usan, que `minimum_chrome_version` no miente y que el paquete de Firefox no declara APIs de Chromium. |
 | `npm run check:secrets` | Escanea el índice por material de claves privadas y binarios compilados. |
+| `npm run check:vendor` | Verifica el SHA-256 de `src/vendor/` contra `vendor.lock.json` y que las licencias (`THIRD_PARTY.md`) están presentes. |
+| `npm run lint:js` | ESLint de correctitud (`no-undef`, `no-dupe-keys`, …) sobre `src scripts tests`; ver `eslint.config.js`. |
 | `npm run key:verify` | Comprueba que el extension ID coincide en el manifest, en `key_info.json` y en el instalador del host. |
 | `npm run host:test` | Ejecuta la suite de verificación de protocolo, herramientas y ffmpeg del host nativo. |
 
@@ -202,7 +211,7 @@ quitó en 0.5.0 y ahora la CI falla si vuelve a aparecer.
 | Navegador | Versión mínima | Motivo |
 |---|---|---|
 | Chrome / Edge / Brave / Opera | **114** | `chrome.sidePanel` |
-| Firefox | **121** | `sidebar_action`, `strict_min_version` |
+| Firefox | **128** | `sidebar_action` + content scripts en mundo MAIN (recorder) |
 
 El mínimo no es una suposición: `scripts/check-manifest.mjs` mantiene una tabla
 de API → versión y falla si el manifest declara menos de lo que el código usa.

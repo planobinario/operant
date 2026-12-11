@@ -1,5 +1,11 @@
 # Operant — Brief para auditoría de gaps y plan de endurecimiento
 
+> **SUPERSEDED (2026-12-11).** Este prompt quedó superado: muchos de sus
+> hallazgos se corrigieron en 0.5.0 (protocolo versionado, manifest mínimo,
+> CI, secretos fuera del índice) y la higiene de build/tests/CI se cerró
+> después; el estado vigente es el historial de git y `CHANGELOG.md`. Se
+> conserva como registro histórico, no como lista de tareas viva.
+
 > **Este documento es un prompt.** Está escrito para ser entregado tal cual a un modelo de
 > frontera con acceso a lectura de repositorio y a búsqueda web. No es un informe de
 > hallazgos: es el contexto crudo + las preguntas + las restricciones con las que debes

@@ -1,5 +1,10 @@
 # TESTING.md — Batería de verificación funcional real
 
+> **Instantánea histórica (2026-08).** Este documento describe una batería tal
+> y como se ejecutó entonces. La fuente de verdad vigente es `npm test` y la
+> CI (`.github/workflows/ci.yml`); los detalles posteriores (Chrome pinneado,
+> `--strict`, job de Firefox) están en el historial de git y en `CHANGELOG.md`.
+
 Verificación **funcional y documentada** del scraping, no solo `web-ext lint`: se lanza Chrome for Testing con la extensión cargada (`--load-extension`), se navega a páginas de prueba locales deterministas y a sitios públicos reales, y se valida lo que el content script / webRequest detecta realmente.
 
 > **Por qué Chrome for Testing:** desde Chrome 137, los builds estables **ignoran `--load-extension`** por seguridad. La batería descarga automáticamente un build de Chrome for Testing (`tests/.chrome/`, ~150 MB, una sola vez).

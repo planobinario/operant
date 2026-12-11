@@ -37,6 +37,8 @@ Todo en el almacenamiento local del navegador, en tu perfil. Nada sale.
 | Medios detectados en las páginas que visitas | `chrome.storage.session` | Alimentar el panel | Se borra al cerrar el navegador |
 | Ajustes de la interfaz (tema, vista, concurrencia) | `chrome.storage.local` | Recordar preferencias | Un valor por ajuste |
 | Historial de descargas | `chrome.storage.local` | Poder repetirlas | El que tú veas |
+| Registro de descargas en curso (`dlJobsRegistry`) | `chrome.storage.local` | Reanudar trabajos tras cerrar el panel (metadatos: nombre, URL, estado y tamaño) | Los trabajos recientes |
+| Chunks de descargas grandes en curso (OPFS) | Almacenamiento local del navegador | Que cerrar el panel no pierda lo ya descargado: al completar o cancelar se borran | Solo mientras el trabajo está en curso |
 | URLs seleccionadas | `chrome.storage.local` | Reanudar tras recargar | 400 como máximo |
 | Estado del host nativo (versión, herramientas) | `chrome.storage.local` | Mostrar el estado | Un objeto |
 
@@ -92,9 +94,12 @@ servicios propios ni de terceros en segundo plano.
 | El dominio de la descarga | Al pedir el tamaño | Una petición `HEAD` o de 1 byte |
 | `github.com/yt-dlp/yt-dlp` | Si pulsas "instalar/actualizar yt-dlp" | Petición de descarga |
 | `www.gyan.dev` | Si pulsas "instalar/actualizar ffmpeg" | Petición de descarga |
+| `www.youtube.com`, `vimeo.com`, `www.dailymotion.com` (oEmbed) e `i.ytimg.com` (miniaturas) | Solo al abrir o previsualizar un embed ya detectado en la página que estás viendo | La URL pública del embed, para obtener su título/miniatura |
 
-No hay CDN de terceros, ni analítica, ni fuentes web, ni peticiones de
-actualización propia. La extensión no tiene red más allá de esto.
+No hay analítica, ni fuentes web, ni peticiones de actualización propia. La
+extensión no tiene red más allá de esto: las únicas peticiones a terceros
+son las de la tabla anterior y la búsqueda inversa de la sección 4.2, siempre
+a petición tuya (abrir un embed, pulsar un botón), nunca en segundo plano.
 
 ### 4.2 Búsqueda inversa de imagen (única salida de contenido)
 
