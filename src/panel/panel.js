@@ -3880,18 +3880,67 @@ async function dlRunJob(job) {
 
       if (!acceptRanges || total <= DL_CHUNK || /^blob:|^data:/.test(job.url)) {
         // Ruta single-shot: sin estado de chunks, la pausa aborta y la
-        // reanudación rearranca desde cero.
+        // reanudación rearranca desde cero. El cuerpo se streamea a OPFS
+        // según llega (RAM acotada al chunk de red, progreso real); sin
+        // OPFS o si el stream falla, Blob clásico como respaldo.
         job.kind = "single";
         job.total = total || 0;
+        job.received = 0;
         const res = await fetch(job.url, { cache: "no-store", signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
+        let blob = null;
+        let singleTmpDir = null;
+        let singleTmpName = null;
+        if (/^https?:/i.test(job.url) && navigator.storage?.getDirectory && res.body?.getReader) {
+          try {
+            if (!job.persistId) job.persistId = "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+            const root = await navigator.storage.getDirectory();
+            singleTmpDir = await root.getDirectoryHandle("operant-single", { create: true });
+            singleTmpName = `single-${job.persistId}.tmp`;
+            const handle = await singleTmpDir.getFileHandle(singleTmpName, { create: true });
+            const writable = await handle.createWritable();
+            const reader = res.body.getReader();
+            let readTotal = 0;
+            try {
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                await writable.write(value);
+                readTotal += value.byteLength;
+                job.received = readTotal;
+                if (job.total > 0 && job.indicator) {
+                  job.indicator.setProgress(Math.min(1, readTotal / job.total));
+                }
+                dlBroadcast();
+              }
+              await writable.close();
+            } catch (streamErr) {
+              try { await writable.abort(); } catch {}
+              try { await singleTmpDir.removeEntry(singleTmpName); } catch {}
+              throw streamErr;
+            }
+            if (readTotal === 0) throw new Error("El servidor no devolvió datos");
+            blob = await handle.getFile();
+            job.total = readTotal;
+          } catch (e) {
+            if (job.paused || signal.aborted) throw e;
+            // El cuerpo ya se consumió a medias: respaldo con re-fetch entero.
+            const res2 = await fetch(job.url, { cache: "no-store", signal });
+            if (!res2.ok) throw new Error(`HTTP ${res2.status}`);
+            blob = await res2.blob();
+          }
+        }
+        if (!blob) blob = await res.blob();
         if (blob.size === 0) throw new Error("El servidor no devolvió datos");
         job.received = blob.size;
         job.total = blob.size;
         dlBroadcast();
         await dlDeliver(blob, job);
         job.status = "done";
+        recordJobHistory(job);
+        if (singleTmpDir && singleTmpName) {
+          try { await singleTmpDir.removeEntry(singleTmpName); } catch {}
+        }
         dlClearDnr(job);
         dlReportIndicator(job, "done");
         dlBroadcast();
