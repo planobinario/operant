@@ -60,6 +60,7 @@ Los permisos se piden **por función**, no "porque sí".
 | `nativeMessaging` | Hablar con el host nativo opcional | Solo si lo instalas |
 | `declarativeNetRequest` | Reenviar tu `Referer` (y `Cookie` si lo autorizas) al descargar, para no ser rechazado por CDs con anti-hotlink | Solo al descargar. **No existe en Firefox: el paquete de Firefox no lo declara.** |
 | `scripting` | Reinyectar el script de contenido si la extensión se recarga | Automático |
+| `contextMenus` | Entradas «Descargar con Operant» / «Abrir panel» en el menú del clic derecho sobre imágenes, vídeos, audio y enlaces | Solo cuando haces clic en el menú |
 | `<all_urls>` (acceso de red) | Leer el tamaño de un recurso y descargarlo | Al descargar o measuring |
 | `cookies` (**opcional**) | Reenviar tus cookies al descargar, cuando el sitio exige sesión | **Solo si lo aceptas en el diálogo.** Puedes rechazarlo y la extensión sigue funcionando |
 

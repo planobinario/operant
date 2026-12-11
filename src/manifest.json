@@ -12,7 +12,8 @@
     "webNavigation",
     "nativeMessaging",
     "declarativeNetRequest",
-    "scripting"
+    "scripting",
+    "contextMenus"
   ],
   "optional_permissions": [
     "cookies"

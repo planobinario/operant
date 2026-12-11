@@ -21,7 +21,8 @@ import {
 } from "./shared/filename.js";
 // Punto de entrada del panel lateral. La build de Firefox sustituye este
 // import por ./panel-entry-gecko.js (ver scripts/build-firefox.mjs).
-import { setupPanelOnInstalled } from "./panel-entry-chromium.js";
+import { setupPanelOnInstalled, openPanelForWindow } from "./panel-entry-chromium.js";
+import { OperantContextMenu } from "./shared/context-menu.js";
 import {
   buildRequest,
   negotiate,
@@ -344,10 +345,36 @@ async function persistTab(tabId) {
 // el icono de la barra no abría nada, sin un solo error visible.
 chrome.runtime.onInstalled.addListener(() => {
   setupPanelOnInstalled();
+  OperantContextMenu.createMenus(chrome.contextMenus);
   chrome.storage.local.get(["autoDetect"], (data) => {
     if (data.autoDetect === undefined) chrome.storage.local.set({ autoDetect: true });
   });
 });
+
+// Menú contextual: descarga directa si el medio es un fichero descargable
+// tal cual (con Referer de la página vía DNR y final monitorizado); en
+// cualquier otro caso (streams, blob:, página) abre el panel, donde el
+// escaneo de la pestaña ya contiene el contenido listo para descargar.
+try {
+  chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
+    const cmd = OperantContextMenu.menuCommandFromClick(info);
+    if (!cmd) return;
+    if (cmd.action === "download" && OperantContextMenu.isDirectDownloadUrl(cmd.url)) {
+      const pageUrl = tab?.url || "";
+      const name = safeDownloadName("", cmd.url, urlExt(cmd.url).replace(/^\./, ""));
+      await withDnrAuth(cmd.url, pageUrl, async () => {
+        const id = await chrome.downloads.download({ url: cmd.url, filename: name, conflictAction: "uniquify" });
+        const r = await monitorDownloadId(id);
+        if (!r.ok) throw new Error(r.error);
+        return r;
+      }).catch(() => {});
+      return;
+    }
+    await openPanelForWindow(tab?.windowId);
+  });
+} catch {
+  /* sin menú contextual en este navegador */
+}
 
 // Badge con el nº de medios de la pestaña activa (acento de marca).
 chrome.action.setBadgeBackgroundColor({ color: "#f2554d" }).catch(() => {});

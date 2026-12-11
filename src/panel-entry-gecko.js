@@ -49,3 +49,19 @@ export function setupPanelOnInstalled() {
 
   return "sidebarAction";
 }
+
+// Abrir la sidebar (Gecko no distingue ventana en esta API: abre en la del
+// clic que la invocó). Misma firma que en Chromium para el llamador común.
+export async function openPanelForWindow() {
+  const sidebar =
+    (typeof browser !== "undefined" && browser && browser.sidebarAction) ||
+    (chrome && chrome.sidebarAction) ||
+    null;
+  if (!sidebar || typeof sidebar.open !== "function") return false;
+  try {
+    await sidebar.open();
+    return true;
+  } catch {
+    return false;
+  }
+}

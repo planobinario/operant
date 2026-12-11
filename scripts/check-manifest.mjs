@@ -186,6 +186,8 @@ const API_MIN_CHROME = {
   "chrome.downloads.search": 22,
   "chrome.downloads.onChanged": 20,
   "chrome.downloads.onDeterminingFilename": 73,
+  "chrome.contextMenus.create": 32,
+  "chrome.contextMenus.onClicked": 32,
   // Red.
   "chrome.webRequest.onBeforeRequest": 12,
   "chrome.webRequest.onHeadersReceived": 16,

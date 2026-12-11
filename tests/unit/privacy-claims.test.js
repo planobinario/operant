@@ -238,6 +238,7 @@ describe("PRIVACY.md 3 - la tabla de permisos es la real", () => {
     "nativeMessaging",
     "declarativeNetRequest",
     "scripting",
+    "contextMenus",
   ];
   const OPCIONALES = ["cookies"];
 

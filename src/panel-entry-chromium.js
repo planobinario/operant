@@ -28,3 +28,15 @@ export function setupPanelOnInstalled() {
     .catch((e) => console.warn("[operant-sw] sidePanel.setPanelBehavior:", String(e?.message || e)));
   return "sidePanel";
 }
+
+// Abrir el panel para una ventana concreta (menú contextual). Debe llamarse
+// desde el gesto del usuario (el clic en el menú cuenta como tal en MV3).
+export async function openPanelForWindow(windowId) {
+  if (!chrome.sidePanel || typeof chrome.sidePanel.open !== "function") return false;
+  try {
+    await chrome.sidePanel.open(windowId != null ? { windowId } : {});
+    return true;
+  } catch {
+    return false;
+  }
+}
