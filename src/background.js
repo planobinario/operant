@@ -72,6 +72,25 @@ const DNR_RULE_SPACE = 4000;
 const dnrAuthRules = new Map();
 let dnrNextRuleId = DNR_RULE_BASE + 1;
 
+// Barrido al despertar: las reglas de sesión sobreviven al SW (viven en el
+// proceso del navegador) pero nuestro Map de ids no. Sin barrido, una
+// descarga interrumpida por la muerte del SW dejaría su Referer/Cookie vivo
+// hasta cerrar el navegador. Se retiran solo las nuestras (initiatorDomains
+// = nuestro id), nunca reglas de otras extensiones.
+try {
+  chrome.declarativeNetRequest?.getSessionRules?.().then(async (rules) => {
+    const mine = (rules || [])
+      .filter((r) => (r.condition?.initiatorDomains || []).includes(chrome.runtime.id))
+      .map((r) => r.id)
+      .filter((id) => typeof id === "number" && id > DNR_RULE_BASE && id <= DNR_RULE_BASE + DNR_RULE_SPACE);
+    if (mine.length) {
+      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: mine });
+    }
+  }).catch(() => {});
+} catch {
+  /* sin DNR en este navegador */
+}
+
 function allocDnrRuleId() {
   if (dnrNextRuleId >= DNR_RULE_BASE + DNR_RULE_SPACE) {
     // Anillo agotado (no ocurre en uso real: ~20 reglas vivas). Se reinicia el
@@ -129,12 +148,14 @@ async function hasCookiesPermission() {
 
 // Inyecta Referer (y Cookie si hay permiso) en las peticiones de la extensión
 // hacia una URL o un host. `key` identifica la regla viva para poder retirarla.
-async function dnrInstallAuthRule(key, filter, referer) {
+async function dnrInstallAuthRule(key, filter, referer, opts = {}) {
   if (!chrome.declarativeNetRequest) return false;
   const headers = [];
   if (referer) headers.push({ header: "Referer", operation: "set", value: referer });
   if (await hasCookiesPermission()) {
-    const cookie = await cookieHeaderFor(filter);
+    // Las cookies se piden con una URL REAL: para reglas por host el filtro
+    // es `||host` (no es una URL: chrome.cookies.getAll lo rechazaría siempre).
+    const cookie = await cookieHeaderFor(opts.cookieUrl || filter);
     if (cookie) headers.push({ header: "Cookie", operation: "set", value: cookie });
   }
   if (!headers.length) return false;
@@ -152,7 +173,11 @@ async function dnrInstallAuthRule(key, filter, referer) {
             initiatorDomains: [chrome.runtime.id], // solo peticiones de la extensión
             resourceTypes: ["xmlhttprequest", "media", "other"],
             isUrlFilterCaseSensitive: true,
-            urlFilter: dnrEscapeFilter(filter),
+            // Regla por host: `||hostname` es sintaxis DNR (ancla de dominio);
+            // escapar las `|` lo convertía en substring literal que jamás
+            // casa. Regla por URL exacta: escapada Y anclada `|url|` para que
+            // no case una URL que solo contenga la objetivo en su query.
+            urlFilter: opts.hostRule ? filter : `|${dnrEscapeFilter(filter)}|`,
           },
         },
       ],
@@ -189,7 +214,10 @@ function dnrClearAuthRule(url) {
 // regla por segmento, que agotaría la cuota y sería O(n) mensajes.
 function dnrSetRefererHostRule(hostname, referer) {
   if (!hostname) return Promise.resolve(false);
-  return dnrInstallAuthRule(`host:${hostname}`, `||${hostname}`, referer);
+  return dnrInstallAuthRule(`host:${hostname}`, `||${hostname}`, referer, {
+    hostRule: true,
+    cookieUrl: `https://${hostname}/`,
+  });
 }
 function dnrClearRefererHostRule(hostname) {
   return dnrRemoveAuthRule(`host:${hostname}`);
@@ -369,7 +397,16 @@ chrome.webNavigation?.onHistoryStateUpdated.addListener(
       `[operant-sw] SPA-NAV tabId=${tabId} url=${details.url.slice(0, 90)} (onHistoryStateUpdated)`
     );
     // SPA: el content script sigue vivo. Se le pide reiniciar su store para
-    // no arrastrar items de la vista anterior.
+    // no arrastrar items de la vista anterior. Y se limpia TAMBIÉN el estado
+    // del SW: antes solo se limpiaba el content, y el siguiente media-updated
+    // fusionaba sobre los items viejos → el panel mostraba la unión de todas
+    // las rutas visitadas.
+    const tab = tabs.get(tabId);
+    if (tab) {
+      tab.items = [];
+      tab.seenNetwork.clear();
+      persistTab(tabId);
+    }
     chrome.tabs.sendMessage(tabId, { type: "reset-state" }).catch(() => {});
     updateBadge(tabId);
   },
@@ -377,7 +414,7 @@ chrome.webNavigation?.onHistoryStateUpdated.addListener(
 );
 
 // --- Fase 2: captura de red con webRequest (observación, sin bloquear) ---
-const MEDIA_REQUEST_TYPES = new Set(["media", "xmlhttprequest", "other"]);
+const MEDIA_REQUEST_TYPES = new Set(["media", "xmlhttprequest", "other", "image"]);
 
 const EXT_GROUPS = {
   image: /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico|tiff?|heic|jxl)(?:[?#].*)?$/i,
@@ -387,6 +424,13 @@ const EXT_GROUPS = {
 };
 
 function classify(url) {
+  // Única fuente de verdad: media-core clasifica por PATHNAME (no por la URL
+  // completa: `?poster=…jpg` no convierte un vídeo en imagen) y trata `.ts`
+  // con criterio. EXT_GROUPS queda como respaldo.
+  if (typeof OperantMedia?.classifyExt === "function") {
+    const k = OperantMedia.classifyExt(url);
+    if (k) return k;
+  }
   for (const [kind, re] of Object.entries(EXT_GROUPS)) {
     if (re.test(url)) return kind;
   }
@@ -394,6 +438,7 @@ function classify(url) {
 }
 
 function extOf(url) {
+  if (typeof OperantMedia?.extOf === "function") return OperantMedia.extOf(url);
   try {
     const m = new URL(url).pathname.match(/\.([a-z0-9]+)(?:$|[?#])/i);
     return m ? m[1].toLowerCase() : "";
@@ -417,6 +462,88 @@ function urlExt(url) {
   } catch {
     return "";
   }
+}
+
+// ¿Host privado/local? Un item de red puede ser disparado por CUALQUIER página
+// que visite el usuario sin clic alguno: enriquecerlo significaría emitir
+// peticiones HEAD/GET desde el contexto privilegiado de la extensión contra
+// 127.0.0.1, la LAN doméstica o 169.254.169.254 (metadatos cloud). Las rutas
+// iniciadas por clic del usuario (panel/overlay) NO usan este filtro: ahí la
+// intención del usuario es explícita y localhost puede ser su servidor local.
+function isPrivateOrLocalUrl(rawUrl) {
+  let host = "";
+  try {
+    host = new URL(rawUrl).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  if (host === "::1" || host === "[::1]") return true;
+  if (/^f[cd][0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) return true; // fc00::/7, fe80::/10
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return (
+    a === 127 || // loopback 127/8
+    a === 10 || // RFC1918
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) || // link-local (incl. metadata 169.254.169.254)
+    a === 0
+  );
+}
+
+// Cachés acotadas (LRU por orden de inserción): un Map sin tope en un SW que
+// vive días enteros crece con cada URL vista. Al superar el tope se expulsa
+// la entrada más antigua.
+const CACHE_MAX = 2000;
+function cacheSetBounded(map, key, value, max = CACHE_MAX) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+// Recorte del estado por pestaña al llenarse: primero lo más prescindible
+// (imágenes de red, las más numerosas), nunca manifiestos ni vídeos; en
+// último término, lo más antiguo. Antes SW y content aplicaban políticas
+// opuestas (shift vs drop-newest) y el slice(0,MAX) del merge descartaba
+// siempre lo MÁS NUEVO (el escaneo que acababa de llegar).
+function trimTabItems(items) {
+  let arr = items;
+  if (arr.length <= MAX_ITEMS_PER_TAB) return arr;
+  arr = arr.slice();
+  const drop = (pred) => {
+    for (let i = 0; i < arr.length && arr.length > MAX_ITEMS_PER_TAB; i++) {
+      if (pred(arr[i])) arr.splice(i, 1), i--;
+    }
+  };
+  drop((it) => it.type === "image" && it.source === "network");
+  drop((it) => it.type === "image");
+  drop((it) => it.method === "init");
+  while (arr.length > MAX_ITEMS_PER_TAB) arr.shift();
+  return arr;
+}
+
+// Manifiestos vistos sin pestaña (tabId<0: Service Worker de la página,
+// peticiones de la propia extensión). No se atribuyen a ninguna pestaña: se
+// entregan al primer content script que haga handshake (content-ready) y se
+// descartan. Acotado y con TTL para que no se acumulen.
+const orphanStreams = []; // {url, at}
+function rememberOrphanStream(url) {
+  const now = Date.now();
+  while (orphanStreams.length && now - orphanStreams[0].at > 120000) orphanStreams.shift();
+  if (orphanStreams.length >= 20) orphanStreams.shift();
+  orphanStreams.push({ url, at: now });
+}
+function drainOrphanStreams() {
+  const now = Date.now();
+  const fresh = orphanStreams.filter((o) => now - o.at <= 120000).map((o) => o.url);
+  orphanStreams.length = 0;
+  return fresh;
 }
 
 // Nombre de archivo SEGURO derivado de la URL. Delega en shared/filename.js,
@@ -489,7 +616,13 @@ function formatBytesKB(bytes) {
 
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
-    if (details.tabId < 0) return;
+    if (details.tabId < 0) {
+      // Sin pestaña (SW de la página / peticiones propias): solo se rescatan
+      // manifiestos, entregados en el handshake content-ready. Atribuirlos a
+      // una pestaña adivinada contaminaría su estado.
+      if (/\.(m3u8|mpd)(?:[?#].*)?$/i.test(details.url)) rememberOrphanStream(details.url);
+      return;
+    }
     if (!MEDIA_REQUEST_TYPES.has(details.type)) return;
     const kind = classify(details.url);
     if (!kind) return;
@@ -525,7 +658,7 @@ chrome.webRequest.onBeforeRequest.addListener(
             : "network",
     });
     tab.items.push(item);
-    if (tab.items.length > MAX_ITEMS_PER_TAB) tab.items.shift();
+    if (tab.items.length > MAX_ITEMS_PER_TAB) tab.items = trimTabItems(tab.items);
 
     // Enviar al content script para que lo añada a su propio store.
     chrome.tabs.sendMessage(details.tabId, { type: "network-media", items: [item] }).catch(() => {});
@@ -536,6 +669,27 @@ chrome.webRequest.onBeforeRequest.addListener(
   { urls: ["<all_urls>"] },
   []
 );
+
+// Verdad pasiva de cabeceras: si la respuesta REAL ya trae Content-Length,
+// se siembra la caché de tamaños sin emitir petición alguna. Es la señal que
+// faltaba para que la UI no dependa de conjeturas de URL ni de HEAD propios.
+try {
+  chrome.webRequest.onHeadersReceived.addListener(
+    (details) => {
+      if (details.tabId < 0 || !/^https?:/i.test(details.url)) return;
+      let len = 0;
+      for (const h of details.responseHeaders || []) {
+        if (h.name.toLowerCase() === "content-length") len = Number(h.value) || 0;
+      }
+      if (len > 0 && MEDIA_REQUEST_TYPES.has(details.type)) {
+        cacheSetBounded(sizeCache, details.url.split("#")[0], Math.max(1, Math.round(len / 1024)));
+      }
+    },
+    { urls: ["<all_urls>"] }
+  );
+} catch {
+  /* onHeadersReceived no disponible en este navegador: la escalera HEAD sigue */
+}
 
 // --- Enriquecimiento: tamaño real del recurso ---
 //
@@ -626,6 +780,14 @@ function refererNeeded(itemUrl, pageUrl) {
 }
 
 async function enrichSize(item, pageUrl = "") {
+  // Bloqueo de redes privadas SOLO en el camino automático (sin clic): ver
+  // isPrivateOrLocalUrl. El panel/overlay sí pueden sondear localhost cuando
+  // el usuario lo pide explícitamente.
+  if (isPrivateOrLocalUrl(item.url)) {
+    item.sizeKB = 0;
+    item.sizeUnknown = true;
+    return;
+  }
   if (sizeCache.has(item.url)) {
     item.sizeKB = sizeCache.get(item.url);
     item.sizeUnknown = item.sizeKB === 0;
@@ -743,7 +905,10 @@ async function enrichSize(item, pageUrl = "") {
   item.sizeKB = sizeKB;
   item.sizeUnknown = len <= 0;
   item.sizeBytes = len > 0 ? len : null;
-  sizeCache.set(item.url, sizeKB);
+  // Los FALLOS no se cachean: un 403 transitorio (CDN protegiendo, sesión a
+  // punto de cargar) no debe dejar el item en "?" para toda la sesión del SW.
+  // get-missing-sizes reintenta los desconocidos.
+  if (len > 0) cacheSetBounded(sizeCache, item.url, sizeKB);
 }
 
 
@@ -820,6 +985,18 @@ async function enrichMissing(tabId) {
 // --- Mensajería con el panel ---
 let autoDetect = true;
 let mediaBlastAt = 0; // último broadcast media-updated (throttle 300ms)
+// Rehidratación tras despertar el SW: el valor en memoria nace en `true`
+// siempre; la preferencia guardada se lee al arrancar y se mantiene sincronizada.
+chrome.storage.local.get(["autoDetect"], (data) => {
+  autoDetect = data?.autoDetect !== false;
+});
+try {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.autoDetect) autoDetect = !!changes.autoDetect.newValue;
+  });
+} catch {
+  /* sin onChanged: el mensaje del panel sigue aplicando el cambio en vivo */
+}
 
 // --- Clasificación de RELACIONES de stream (X/Twitter, YouTube Live…) ---
 // Los reproductores MSE capturan múltiples piezas del MISMO vídeo: master
@@ -833,11 +1010,14 @@ const streamProbeCache = new Map(); // url de playlist → { kind, videoUrls, au
 
 async function probePlaylist(url) {
   if (streamProbeCache.has(url)) return streamProbeCache.get(url);
+  // Automático (lo dispara la detección de red, sin clic): nada de redes
+  // privadas, y lectura de manifiesto acotada (un .m3u8 no necesita MBs).
+  if (isPrivateOrLocalUrl(url)) return null;
   let info = null;
   try {
     const res = await fetch(url, { credentials: "omit", cache: "no-store" });
     if (res.ok) {
-      const text = await res.text();
+      const text = await res.text().then((s) => s.slice(0, 2 * 1024 * 1024));
       if (text.includes("#EXT-X-STREAM-INF")) {
         const m = await OperantMedia.parseManifest(url, "application/vnd.apple.mpegurl");
         if (m?.type === "hls-master") {
@@ -854,7 +1034,7 @@ async function probePlaylist(url) {
   } catch {
     info = null;
   }
-  streamProbeCache.set(url, info);
+  cacheSetBounded(streamProbeCache, url, info, 200);
   return info;
 }
 
@@ -1129,6 +1309,29 @@ function monitorDownloadId(id) {
   });
 }
 
+// Última línea de defensa de nombres: toda descarga iniciada por la extensión
+// pasa por aquí antes de tocar disco. El nombre que Chrome propone (de la URL
+// o de Content-Disposition) se sanea como cualquier otro nombre de página:
+// sin subdirectorios, sin separadores disfrazados, sin reservados de Windows.
+try {
+  chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    try {
+      suggest({
+        filename: sanitizeFileName(item.filename || "descarga", { fallback: "descarga" }),
+        conflictAction: "uniquify",
+      });
+    } catch {
+      try {
+        suggest();
+      } catch {
+        /* sin sugerencia: Chrome usa su nombre */
+      }
+    }
+  });
+} catch {
+  /* API no disponible */
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === "get-state") {
     handleGetState(msg.tabId).then(sendResponse);
@@ -1145,8 +1348,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const tab = tabs.get(msg.tabId);
       if (tab) {
         // Limpiar el sizeCache de fallos previos para reintentar de verdad.
+        // Incluye los marcados desconocidos (antes solo los null: un fallo
+        // transitorio quedaba permanente en "?").
         for (const item of tab.items) {
-          if (item.sizeKB === null) sizeCache.delete(item.url);
+          if (item.sizeKB === null || item.sizeUnknown) {
+            sizeCache.delete(item.url);
+            item.sizeKB = null;
+            item.sizeUnknown = false;
+          }
         }
         await enrichMissing(msg.tabId);
       }
@@ -1159,15 +1368,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // Viene del content script: actualiza estado central y reenvía al panel.
     // Broadcast THROTTLED (300ms): el content script ya agrupa, pero una
     // ráfaga de mensajes no debe serializar el estado completo N veces.
-    const tabId = msg.tabId ?? sender.tab?.id ?? 0;
-    console.log("[operant-sw] media-updated tabId=", tabId, "items=", msg.items?.length, "senderTab=", sender.tab?.id);
+    // El tabId autoritativo es el del REMITENTE (chrome lo garantiza); el de
+    // msg solo se usa si el remitente no trae tab (panel). Un content script
+    // no puede inyectar items en la pestaña de otro.
+    const tabId = sender.tab?.id ?? msg.tabId ?? 0;
+    if (!Array.isArray(msg.items)) {
+      sendResponse({ ok: false, error: "items no válidos" });
+      return;
+    }
     const tab = ensureTab(tabId);
     const byUrl = new Map(tab.items.map((it) => [it.url.split("#")[0], it]));
     for (const item of msg.items) {
       const k = item.url.split("#")[0];
       byUrl.set(k, mergeItem(byUrl.get(k), item));
     }
-    tab.items = [...byUrl.values()].slice(0, MAX_ITEMS_PER_TAB);
+    tab.items = trimTabItems([...byUrl.values()]);
     updateBadge(tabId);
     persistTab(tabId);
     enrichMissing(tabId); // tamaños de items del DOM (antes quedaban en "?")
@@ -1192,7 +1407,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // script no pudo resolver. Buscar en los items capturados por webRequest
     // de esa pestaña una URL de red real (la mejor: directa o manifiesto).
     if (msg.blobOnly || url.startsWith("blob:")) {
-      const tabId = msg.tabId ?? sender.tab?.id ?? 0;
+      const tabId = sender.tab?.id ?? msg.tabId ?? 0;
       const tab = tabs.get(tabId);
       const candidates = (tab?.items || []).filter((i) => i.source === "network" && i.type === "video" && i.url.startsWith("http"));
       // Descartar INIT SEGMENTS de fMP4 (DASH de X/Twitter, Instagram…):
@@ -1202,7 +1417,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // NO son init: el filtro de tamaño solo aplica a URLs de media.
       const isManifest = (u) => /\.(m3u8|mpd)(?:[?#].*)?$/i.test(u);
       const looksLikeInit = (u, sizeKB) =>
-        /init/i.test(u) ||
+        // Sin `/init/i` a secas: marcaba `initial-setup.mp4` o `product-init.mp4`
+        // como segmentos init y descartaba vídeos reales. Token delimitado.
         /(?:^|[\/._-])(?:init|header)(?:[\/._-]|$)/i.test(u) ||
         (!isManifest(u) && Number.isFinite(sizeKB) && sizeKB > 0 && sizeKB < 50);
       const real = candidates.filter((i) => !looksLikeInit(i.url, i.sizeKB));
@@ -1316,11 +1532,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           nativeSend("ffmpeg-op", {
             url: found.variant.url,
             op: "hls-dash",
-            options: { audioUrl: found.variant.audioUrl, filename: base },
+            options: { audioUrl: found.variant.audioUrl, filename },
           });
           return { ok: true, enqueued: true, note: "Descargando vídeo + audio (HLS) y uniéndolos con el companion… El resultado se confirma en el panel." };
         }
-        return await swFastHls(url, base, sender.tab?.id ?? null);
+        return await swFastHls(url, filename, sender.tab?.id ?? null);
       }
       // DASH con vídeo y audio SEPARADOS (X/Reddit/Instagram en mpd): el
       // navegador no puede muxear pistas → host (dash-merge). {ok, enqueued}
@@ -1341,7 +1557,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             options: {
               videoUrl: bestVideo.url,
               audioUrl: bestAudio.url,
-              filename: base,
+              filename,
               videoSegments: buildSegList(bestVideo),
               audioSegments: buildSegList(bestAudio),
             },
@@ -1372,7 +1588,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             nativeSend("ffmpeg-op", {
               url: best.url,
               op: "hls-dash",
-              options: { audioUrl: best.audioUrl, filename: base },
+              options: { audioUrl: best.audioUrl, filename },
             });
             return { ok: true, enqueued: true, note: "Descargando vídeo + audio (HLS) y uniéndolos con el companion… El resultado se confirma en el panel." };
           } catch (e) {
@@ -1380,12 +1596,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
         }
         try {
-          return await swFastHls(url, base, sender.tab?.id ?? null);
+          return await swFastHls(url, filename, sender.tab?.id ?? null);
         } catch (eHls) {
           const port = connectNative();
           if (port) {
             try {
-              nativeSend("ffmpeg-op", { url, op: "hls-dash", options: { filename: base } });
+              nativeSend("ffmpeg-op", { url, op: "hls-dash", options: { filename } });
               return { ok: true, enqueued: true, note: `La ruta rápida falló (${String(eHls?.message || eHls)}). Encolado en el companion; el resultado se confirma en el panel.` };
             } catch { /* cae al fetch directo */ }
           }
@@ -1396,14 +1612,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const port = connectNative();
       if (port) {
         try {
-          nativeSend("ffmpeg-op", { url, op: "hls-dash", options: { filename: base } });
+          nativeSend("ffmpeg-op", { url, op: "hls-dash", options: { filename } });
           return { ok: true, enqueued: true, note: "Encolado en el companion (ffmpeg); el resultado se confirma en el panel." };
         } catch { /* cae al fetch directo */ }
       }
       return doFetchBlob().then(() => ({ ok: true, note: "Descarga completada y verificada." }));
     };
     const doYtdl = () =>
-      handleYtdl({ url, filename: base, format: null }).then((r) =>
+      handleYtdl({ url, filename, format: null }).then((r) =>
         r?.ok ? { ok: true, enqueued: true, note: "Enviado a yt-dlp… El resultado se confirma en el panel (requiere acceso a la página; en X suele necesitar las cookies del navegador)." } : r
       );
 
@@ -1485,6 +1701,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // Atajo honesto: un data URL listo (p.ej. fotograma capturado) se
     // descarga directamente — sin reconstrucción ambigua de bytes.
     if (typeof msg.dataUrl === "string" && msg.dataUrl.startsWith("data:")) {
+      // Cota previa: ~128MB de bytes ≈ 171M caracteres base64. Sin esto, un
+      // data: arbitrario entra directo a chrome.downloads sin límite.
+      if (msg.dataUrl.length > 175 * 1024 * 1024) {
+        sendResponse({ ok: false, error: "El data URL supera el límite de entrega (128 MB)." });
+        return;
+      }
       const name = safeDownloadName(msg.filename, "", "png");
       (async () => {
         try {
@@ -1507,6 +1729,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // ArrayBuffer llega {}, array plano revienta, Uint8Array >64MB no
     // serializa). El SW de MV3 no tiene URL.createObjectURL, así que el data
     // URL chunked es la única vía.
+    // Cota ANTES de materializar: para arrays la longitud se conoce sin
+    // copiar; el chequeo anterior llegaba tras Uint8Array.from (pico ya pagado).
+    const declaredLen = Array.isArray(data)
+      ? data.length
+      : data instanceof ArrayBuffer
+        ? data.byteLength
+        : ArrayBuffer.isView(data)
+          ? data.byteLength
+          : null;
+    if (declaredLen !== null && declaredLen > 128 * 1024 * 1024) {
+      sendResponse({ ok: false, error: `El blob (${(declaredLen / 1048576).toFixed(0)} MB) supera el límite de entrega (128 MB). Descárgalo desde el panel (cola por chunks).` });
+      return;
+    }
     let bytes;
     if (Array.isArray(data)) {
       bytes = Uint8Array.from(data);
@@ -1516,7 +1751,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     } else {
       try {
-        bytes = Uint8Array.from(Object.values(data));
+        const values = Object.values(data);
+        if (values.length > 128 * 1024 * 1024) throw new Error("oversize");
+        bytes = Uint8Array.from(values);
       } catch {
         sendResponse({ ok: false, error: "Datos no válidos" });
         return;
@@ -1547,7 +1784,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // La implementación es swFetchAndDownload (verificación de bytes y estado
     // final incluidos) — la misma que usa la descarga honesta del overlay.
     const { url, filename } = msg;
-    const pageUrl = msg.pageUrl || sender.tab?.url || "";
+    const pageUrl = sender.tab?.url || msg.pageUrl || "";
     if (!url) {
       sendResponse({ ok: false, error: "Sin URL" });
       return;
@@ -1714,6 +1951,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const net = (tabs.get(tabId)?.items || []).filter((i) => i.source === "network");
       if (net.length) {
         chrome.tabs.sendMessage(tabId, { type: "network-media", items: net }).catch(() => {});
+      }
+      // Manifiestos vistos sin pestaña (SW de la página): se entregan ahora.
+      const orphans = drainOrphanStreams();
+      if (orphans.length) {
+        const items = orphans.map((url) =>
+          withSeq({
+            url,
+            type: "video",
+            ext: extOf(url),
+            domain: domainOf(url),
+            sizeKB: null,
+            sizeUnknown: false,
+            source: "network",
+            method: "manifest",
+          })
+        );
+        for (const it of items) {
+          const tab = ensureTab(tabId);
+          if (!tab.items.some((x) => x.url === it.url)) tab.items.push(it);
+        }
+        chrome.tabs.sendMessage(tabId, { type: "network-media", items }).catch(() => {});
       }
     }
     sendResponse({ ok: true });
@@ -1899,12 +2157,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return;
     }
     if (!recSession || p.type === "started") return;
+    // El relay solo puede venir del content script de la pestaña que graba.
+    if (sender.tab?.id != null && sender.tab.id !== recSession.tabId) return;
     if (p.type === "stats") {
       recBroadcast({ state: "recording", bytes: p.bytes, segments: p.segments, sources: p.sources });
     } else if (p.type === "track-chunk") {
+      // Validación antes del host nativo: pista conocida, payload acotado
+      // (el recorder trocea a ≤1MB binario ≈ 1,4M chars base64) y secuencia
+      // contigua por pista. Un hueco/duplicado aborta la grabación en voz
+      // alta en vez de entregar un fichero con agujeros en silencio.
+      if (p.track !== "audio" && p.track !== "video") return;
+      if (typeof p.data !== "string" || p.data.length === 0 || p.data.length > 1500000) {
+        recFail("Chunk de grabación inválido (tamaño).");
+        return;
+      }
+      const expected = recSession.nextIndex?.[p.track] ?? 0;
+      if (Number.isInteger(p.index) && p.index !== expected) {
+        recFail(`Chunk de grabación fuera de secuencia (${p.track} #${p.index}, esperado #${expected}). Grabación abortada para no entregar un archivo corrupto.`);
+        return;
+      }
+      recSession.nextIndex = recSession.nextIndex || {};
+      recSession.nextIndex[p.track] = expected + 1;
       const port = connectNative();
       if (port && recSession.session) {
-        nativeSend("rec-append", { session: recSession.session, track: p.track, data: p.data }, "rec");
+        nativeSend("rec-append", { session: recSession.session, track: p.track, data: p.data, index: p.index }, "rec");
       }
     } else if (p.type === "stopped") {
       const session = recSession;
@@ -2048,7 +2324,8 @@ async function swFastHls(url, filename, tabId) {
     return {
       ok: true,
       note: `Descarga completada y verificada: ${result.segments} segmentos, ${mb} MB.` +
-        (noAudio ? " ATENCIÓN: sin pista de audio (variante con audio separado — se necesita el companion para unirlo)." : ""),
+        (noAudio ? " ATENCIÓN: sin pista de audio (variante con audio separado — se necesita el companion para unirlo)." : "") +
+        (result.hasDiscontinuity ? " ATENCIÓN: stream con discontinuidades (varios periodos): algunos reproductores pueden reproducir mal el MP4 concatenado; para garantía total usa el companion/yt-dlp." : ""),
     };
   } finally {
     // Reglas DNR efímeras: limpiar SIEMPRE (éxito, fallo o cancelación).
@@ -2062,8 +2339,19 @@ async function swFastHls(url, filename, tabId) {
 // los service workers de MV3 no tienen URL.createObjectURL, necesario para
 // entregar el blob ensamblado a chrome.downloads.
 
+const NATIVE_FFMPEG_OPS = new Set([
+  "extract-mp3", "remux-mp4", "compress", "resize-50", "convert-webm", "hls-dash", "dash-merge", "img-webp",
+]);
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === "ffmpeg-op") {
+    // Allowlist de operaciones: este listener reenvía al host nativo; sin
+    // filtro, cualquier contexto de la extensión podría pedir operaciones
+    // arbitrarias futuras del host. Defensa en profundidad (no hay
+    // externally_connectable: solo contextos propios pueden enviar).
+    if (!NATIVE_FFMPEG_OPS.has(msg.op) || typeof msg.url !== "string" || !/^https?:/i.test(msg.url)) {
+      sendResponse({ ok: false, error: "Operación o URL no permitida." });
+      return;
+    }
     const port = connectNative();
     if (!port) {
       sendResponse({ ok: false, error: "El host nativo no está instalado." });
@@ -2078,6 +2366,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
   if (msg?.type === "ytdl-list-formats") {
+    if (typeof msg.url !== "string" || !/^https?:/i.test(msg.url)) {
+      sendResponse({ ok: false, error: "URL no permitida." });
+      return;
+    }
     const port = connectNative();
     if (!port) {
       sendResponse({ ok: false, error: "El host nativo no está instalado." });
@@ -2111,9 +2403,17 @@ async function tabAlive(tabId) {
 async function reinjectContentScripts(tabId) {
   if (!chrome.scripting?.executeScript) return false;
   try {
+    // Expulsar la generación anterior por el canal chrome.runtime: solo la
+    // extensión puede enviar ese mensaje (una página no puede falsificarlo,
+    // a diferencia del CustomEvent anterior que cualquier script disparaba).
+    try {
+      await chrome.tabs.sendMessage(tabId, { type: "operant-kill-generation" });
+    } catch {
+      /* generación anterior ya muerta o sin listener: se inyecta igual */
+    }
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ["shared/icons.js", "shared/dl-indicator.js", "content.js"],
+      files: ["shared/icons.js", "shared/classify.js", "shared/dl-indicator.js", "content.js"],
     });
     try {
       await chrome.scripting.executeScript({
@@ -2161,7 +2461,7 @@ async function handleGetState(tabId) {
         const k = item.url.split("#")[0];
         byUrl.set(k, mergeItem(byUrl.get(k), item));
       }
-      tab.items = [...byUrl.values()].slice(0, MAX_ITEMS_PER_TAB);
+      tab.items = trimTabItems([...byUrl.values()]);
     }
     updateBadge(tabId);
     persistTab(tabId);
@@ -2185,7 +2485,7 @@ async function requestScan(tabId) {
         const k = item.url.split("#")[0];
         byUrl.set(k, mergeItem(byUrl.get(k), item));
       }
-      tab.items = [...byUrl.values()].slice(0, MAX_ITEMS_PER_TAB);
+      tab.items = trimTabItems([...byUrl.values()]);
     }
     updateBadge(tabId);
     persistTab(tabId);
