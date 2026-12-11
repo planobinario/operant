@@ -623,7 +623,7 @@
     // Live/event (sin ENDLIST): ventana deslizante → modo grabación. Se pasa
     // la media playlist ya parseada para no perder la ventana actual.
     if (media.live && allowLive) {
-      return downloadHlsLive({ ...opts, initialPlaylistUrl: playlistUrl, initialMedia: media, variant });
+      return downloadHlsLive({ ...opts, initialPlaylistUrl: playlistUrl, initialMedia: media, variant, hasAudio });
     }
 
     if (media.segments.length > maxSegments) {
@@ -808,15 +808,17 @@
       pollIntervalMs = null, // override de test; si no, TARGETDURATION/2 (mín. 4 s)
       initialPlaylistUrl = null, // media playlist ya resuelta por downloadHls
       initialMedia = null, // primer parse (semilla de la ventana actual)
+      streamSink = null, // destino en streaming (ver downloadHls); en live se escribe según llegan por seq
+      hasAudio = null, // calculado por downloadHls antes de delegar (detección en el init)
     } = opts || {};
 
     const doFetch = async (u, o = {}) => {
       if (beforeFetch) await beforeFetch(u);
       try {
-        return await fetchImpl(u, { credentials: "include", cache: "force-cache", ...o });
+        return await fetchImpl(u, { credentials: "include", cache: "force-cache", ...(signal && !o.signal ? { signal } : {}), ...o });
       } catch (e) {
         // Credenciales cross-origin rechazadas: reintentar sin cookies.
-        return await fetchImpl(u, { credentials: "omit", cache: "no-store", ...o });
+        return await fetchImpl(u, { credentials: "omit", cache: "no-store", ...(signal && !o.signal ? { signal } : {}), ...o });
       }
     };
     const aborted = () => signal && signal.aborted;
@@ -846,6 +848,43 @@
     const seen = new Set(); // seq ya encolados
     const buffers = new Map(); // seq -> Uint8Array
     const liveInits = new Map(); // seq -> init segment de ese periodo (o null)
+    // Flush ordenado al sink en live: se escribe por seq contigua según
+    // llegan los segmentos y se libera cada buffer tras escribirlo; los
+    // huecos de seq (saltos de ventana del servidor) se resuelven al cerrar.
+    let liveFlushCursor = null;
+    let liveFlushKind = null;
+    let liveLastInit = null;
+    let liveFlushChain = Promise.resolve();
+    let liveSinkError = null;
+    const flushLiveReady = async () => {
+      if (liveSinkError) return;
+      if (liveFlushCursor === null) {
+        if (!buffers.size) return;
+        liveFlushCursor = Infinity;
+        for (const seq of buffers.keys()) if (seq < liveFlushCursor) liveFlushCursor = seq;
+      }
+      while (buffers.has(liveFlushCursor)) {
+        const seq = liveFlushCursor;
+        const buf = buffers.get(seq);
+        if (liveFlushKind === null) {
+          liveFlushKind = mapBuffers.size > 0 ? "fmp4" : sniffContainer(false, buf.slice(0, 12));
+        }
+        try {
+          const init = liveInits.get(seq);
+          if (liveFlushKind === "fmp4" && init && init !== liveLastInit) {
+            await streamSink.write(init);
+            liveLastInit = init;
+          }
+          await streamSink.write(buf);
+        } catch (e) {
+          liveSinkError = e;
+          return;
+        }
+        buffers.delete(seq);
+        liveInits.delete(seq);
+        liveFlushCursor++;
+      }
+    };
     const mapBuffers = new Map();
     const pending = []; // cola de segmentos pendientes de fetch
     let bytes = 0;
@@ -920,13 +959,14 @@
         pending.length = 0;
         throw new Error(`El stream supera el límite de ${(maxBytes / 1073741824).toFixed(0)} GB — grabación cerrada.`);
       }
+      if (streamSink) liveFlushChain = liveFlushChain.then(flushLiveReady);
       reportProgress();
     };
 
     // 3) Workers continuos: drenan `pending` mientras haya vida en la grabación.
     const worker = async () => {
       while (true) {
-        if (fatal) return;
+        if (fatal || liveSinkError) return;
         if (stopping && !pending.length) return;
         const seg = pending.shift();
         if (!seg) {
@@ -1038,6 +1078,40 @@
 
     await Promise.all([poller, ...Array.from({ length: concurrency }, worker)]);
     if (fatal) throw fatal;
+
+    if (streamSink) {
+      await liveFlushChain;
+      if (liveSinkError) throw liveSinkError;
+      if (liveFlushKind === null) {
+        liveFlushKind = mapBuffers.size > 0 ? "fmp4" : sniffContainer(false, firstBytes);
+      }
+      const remaining = [...buffers.keys()].sort((a, b) => a - b);
+      for (const seq of remaining) {
+        const init = liveInits.get(seq);
+        if (liveFlushKind === "fmp4" && init && init !== liveLastInit) {
+          await streamSink.write(init);
+          liveLastInit = init;
+        }
+        await streamSink.write(buffers.get(seq));
+        buffers.delete(seq);
+        liveInits.delete(seq);
+      }
+      reportProgress();
+      return {
+        blob: null,
+        streamed: true,
+        kind: liveFlushKind,
+        segments: done,
+        bytes,
+        durationSec: durationSeen,
+        encrypted: encryptedSeen,
+        hasDiscontinuity: discontinuitySeen,
+        hasAudio,
+        live: true,
+        variant,
+        elapsedSec: Math.round((Date.now() - t0) / 1000),
+      };
+    }
 
     // 5) Ensamblado en orden de reproduccion (por seq absoluta).
     const orderedKeys = [...buffers.keys()].sort((a, b) => a - b);

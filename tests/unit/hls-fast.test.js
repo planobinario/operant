@@ -628,3 +628,64 @@ describe("downloadHls con streamSink", () => {
     assert.equal(new TextDecoder().decode(await bytesOf(r.blob)), "SEG0");
   });
 });
+
+describe("downloadHlsLive con streamSink", () => {
+  const text = (s) => new TextEncoder().encode(s);
+
+  test("escribe por seq en orden y devuelve streamed sin Blob", async () => {
+    HLSFast.clearKeyCache();
+    const P1 = [
+      "#EXTM3U", "#EXT-X-TARGETDURATION:4", "#EXT-X-MEDIA-SEQUENCE:0",
+      "#EXTINF:4,", "seg0.ts",
+      "#EXTINF:4,", "seg1.ts",
+    ].join("\n");
+    const P2 = [
+      "#EXTM3U", "#EXT-X-TARGETDURATION:4", "#EXT-X-MEDIA-SEQUENCE:1",
+      "#EXTINF:4,", "seg1.ts",
+      "#EXTINF:4,", "seg2.ts",
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    let polls = 0;
+    const { fetchImpl } = makeNet({
+      "https://cdn.tld/hls/live.m3u8": () => (++polls === 1 ? P1 : P2),
+      "https://cdn.tld/hls/seg0.ts": text("SEG0;"),
+      "https://cdn.tld/hls/seg1.ts": text("SEG1;"),
+      "https://cdn.tld/hls/seg2.ts": text("SEG2;"),
+    });
+    const parts = [];
+    const r = await HLSFast.downloadHlsLive({
+      url: "https://cdn.tld/hls/live.m3u8",
+      fetchImpl,
+      concurrency: 2,
+      pollIntervalMs: 10,
+      streamSink: { write: async (p) => { parts.push(new Uint8Array(p)); } },
+    });
+    assert.equal(r.streamed, true);
+    assert.equal(r.blob, null);
+    assert.equal(r.live, true);
+    assert.equal(new TextDecoder().decode(Buffer.concat(parts.map((p) => Buffer.from(p)))), "SEG0;SEG1;SEG2;");
+  });
+
+  test("un fallo del sink en live aborta con ese error", async () => {
+    HLSFast.clearKeyCache();
+    const P1 = [
+      "#EXTM3U", "#EXT-X-TARGETDURATION:4", "#EXT-X-MEDIA-SEQUENCE:0",
+      "#EXTINF:4,", "seg0.ts",
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    const { fetchImpl } = makeNet({
+      "https://cdn.tld/hls/live.m3u8": P1,
+      "https://cdn.tld/hls/seg0.ts": text("SEG0"),
+    });
+    await assert.rejects(
+      HLSFast.downloadHlsLive({
+        url: "https://cdn.tld/hls/live.m3u8",
+        fetchImpl,
+        concurrency: 1,
+        pollIntervalMs: 10,
+        streamSink: { write: async () => { throw new Error("sin espacio (simulado)"); } },
+      }),
+      /sin espacio/
+    );
+  });
+});
