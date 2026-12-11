@@ -14,6 +14,10 @@ const EXT_GROUPS = {
 };
 
 function classify(url) {
+  if (typeof globalThis.OperantClassify?.classifyExt === "function") {
+    const k = globalThis.OperantClassify.classifyExt(url);
+    if (k) return k;
+  }
   for (const [kind, re] of Object.entries(EXT_GROUPS)) {
     if (re.test(url)) return kind;
   }
@@ -74,21 +78,20 @@ function shutdownOperantUI() {
     document.getElementById(id)?.remove();
   }
   document.getElementById("operant-page-overlay-style")?.remove();
+  // Teardown de la generación: sin esto, cada reinyección apilaba observers y
+  // timers vivos de generaciones muertas escaneando para siempre.
+  try { observer.disconnect(); } catch {}
+  try { overlayDomObserver.disconnect(); } catch {}
+  try { clearTimeout(rescanTimer); } catch {}
+  try { clearTimeout(clickDebounce); } catch {}
+  try { if (activeScan) activeScan.cancelled = true; } catch {}
 }
 
-// Expulsar generaciones anteriores (reinyección tras recargar la extensión):
-// la generación previa —si su código ya soporta el evento— retira su UI y
-// queda inerte; el DOM queda limpio para ESTA generación. El listener propio
-// se registra DESPUÉS del dispatch para no expulsarnos a nosotros mismos.
-try {
-  document.dispatchEvent(new CustomEvent("__operant-shutdown"));
-} catch {
-  /* entornos sin CustomEvent */
-}
-document.addEventListener("__operant-shutdown", () => {
-  contextDead = true;
-  shutdownOperantUI();
-});
+// Expulsar generaciones anteriores: SOLO por chrome.runtime (mensaje
+// "operant-kill-generation" del SW al reinyectar). El mecanismo anterior —un
+// CustomEvent `__operant-shutdown`— lo podía disparar cualquier script de la
+// página con una línea, matando la UI para siempre en esa pestaña; un mensaje
+// chrome.runtime, en cambio, no es falsificable desde la página.
 
 function extOf(url) {
   if (url && url.startsWith("data:image/")) {
@@ -99,6 +102,7 @@ function extOf(url) {
     if (sub === "svg+xml") return "svg";
     return sub;
   }
+  if (typeof globalThis.OperantClassify?.extOf === "function") return globalThis.OperantClassify.extOf(url);
   try {
     const u = new URL(url);
     const m = u.pathname.match(/\.([a-z0-9]{2,5})(?:$|[?#])/i);
@@ -129,7 +133,7 @@ function domainOf(url) {
 }
 
 // Normaliza a URL absoluta; preserva data:image/ válidas (Google Images, canvas, WebApps).
-function normalize(url) {
+function normalize(url, baseUrl) {
   if (!url || typeof url !== "string") return null;
   const trimmed = url.trim();
   if (trimmed.startsWith("data:")) {
@@ -141,7 +145,9 @@ function normalize(url) {
     return null;
   }
   try {
-    return new URL(trimmed, location.href).href;
+    // Base del DOCUMENTO dueño (iframe/shadow/<base>), no siempre el top:
+    // resolver relativos de un iframe contra el top producía URLs rotas.
+    return new URL(trimmed, baseUrl || document.baseURI || location.href).href;
   } catch {
     return null;
   }
@@ -149,10 +155,31 @@ function normalize(url) {
 
 function parseSrcset(value) {
   if (!value) return [];
-  return value
-    .split(",")
-    .map((c) => c.trim().split(/\s+/)[0])
-    .filter(Boolean);
+  // Tokenizador consciente de data URIs: partir por comas a lo bruto rompía
+  // candidatos `data:...,...` (la coma es parte de la URL) y URLs con coma.
+  const s = String(value);
+  const out = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && /[\s,]/.test(s[i])) i++;
+    if (i >= s.length) break;
+    const start = i;
+    if (s.startsWith("data:", i)) {
+      while (i < s.length && !/\s/.test(s[i])) i++;
+      out.push(s.slice(start, i).replace(/,$/, ""));
+    } else {
+      while (i < s.length && !/[\s,]/.test(s[i])) i++;
+      out.push(s.slice(start, i));
+    }
+    while (i < s.length && s[i] !== ",") i++; // descriptor (480w / 2x)
+  }
+  return out.filter(Boolean);
+}
+
+function looksLikeSrcset(val) {
+  // Descriptor real (ancho o densidad) tras un candidato; sustituye al
+  // heurístico anterior (`includes("w ")`) que casaba con cualquier texto.
+  return /(?:^|,)\s*\S+\s+(?:\d+w|\d+(?:\.\d+)?x)(?:\s|,|$)/.test(val);
 }
 
 // Atributos típicos de lazy-loading en imágenes.
@@ -179,21 +206,23 @@ const store = new Map();
 let notifying = false;
 
 function notify() {
+  if (contextDead) return;
   if (notifying) return;
   notifying = true;
   setTimeout(() => {
     notifying = false;
     // Re-consultar la Performance API para items sin tamaño (lazy-load tardío):
     // el navegador ya pudo cargar el recurso después del escaneo inicial.
+    const perfMap = perfSizeMap(true);
     for (const item of store.values()) {
-      if (item.sizeBytes === null) item.sizeBytes = perfSizeBytes(item.url);
+      if (item.sizeBytes === null) item.sizeBytes = perfMap.get(item.url.split("#")[0]) || null;
     }
     ctxSend({ type: "media-updated", items: [...store.values()] }).catch(() => {});
   }, 350);
 }
 
 function add(url, kind, extra = {}) {
-  const normalized = normalize(url);
+  const normalized = normalize(url, extra.baseUrl);
   if (!normalized) return;
   const isData = normalized.startsWith("data:");
   const key = isData
@@ -210,7 +239,16 @@ function add(url, kind, extra = {}) {
     if (extra.name && !existing.name) existing.name = extra.name;
     return;
   }
-  if (store.size >= MAX_ITEMS) return;
+  if (store.size >= MAX_ITEMS) {
+    // Evicción (antes: descartar siempre lo nuevo → una página ruidosa
+    // degradaba la detección para siempre). Se expulsa primero lo más
+    // prescindible (imágenes), si no, lo más antiguo — misma política que el SW.
+    let evicted = false;
+    for (const [k, v] of store) {
+      if (v.type === "image") { store.delete(k); evicted = true; break; }
+    }
+    if (!evicted) store.delete(store.keys().next().value);
+  }
 
   let sizeBytes = extra.sizeBytes || null;
   if (!sizeBytes && isData) {
@@ -243,6 +281,7 @@ function add(url, kind, extra = {}) {
     method: extra.method || defaultMethod(normalized, kind, extra),
     ...extra,
   };
+  delete item.baseUrl;
   store.set(key, item);
   notify();
 }
@@ -251,21 +290,36 @@ function add(url, kind, extra = {}) {
 // recurso al cargarlo para la página. performance.getEntriesByType('resource')
 // expone encodedBodySize (bytes transferidos) sin gastar ninguna petición.
 // Devuelve bytes, o null si el recurso no está en el buffer / es 0.
-function perfSizeBytes(url) {
+let perfCache = { at: 0, map: new Map() };
+function perfSizeMap(force = false) {
+  const now = Date.now();
+  if (!force && perfCache.map.size && now - perfCache.at < 1000) return perfCache.map;
+  const m = new Map();
   try {
-    const entries = performance.getEntriesByType("resource");
-    // La URL puede tener fragmento; comparar normalizando.
-    const want = url.split("#")[0];
-    for (const e of entries) {
-      if (e.name === url || e.name.split("#")[0] === want) {
-        const s = Number(e.encodedBodySize || 0);
-        return s > 0 ? s : null;
+    for (const e of performance.getEntriesByType("resource")) {
+      const s = Number(e.encodedBodySize || 0);
+      if (s > 0) {
+        const k = e.name.split("#")[0];
+        if (!m.has(k)) m.set(k, s);
       }
     }
   } catch {
     /* Performance API no disponible */
   }
-  return null;
+  perfCache = { at: now, map: m };
+  return m;
+}
+
+// Antes: lineal sobre TODAS las entradas por item y por llamada — O(items ×
+// entradas) en cada notify (4000 items × 2000 entradas = 8M comparaciones
+// cada 350 ms). Ahora un solo Map construido por pasada (caché 1 s entre
+// add()s durante un escaneo): O(items + entradas).
+function perfSizeBytes(url) {
+  try {
+    return perfSizeMap().get(url.split("#")[0]) || null;
+  } catch {
+    return null;
+  }
 }
 
 // Captura un frame real del <video> de la página (canvas) como thumbnail.
@@ -379,13 +433,28 @@ function allRoots() {
   return [document, ...allShadowRoots(), ...allIframeDocs()];
 }
 
+let rootsCache = { at: 0, roots: null };
+function allRootsCached() {
+  const now = Date.now();
+  if (rootsCache.roots && now - rootsCache.at < 300) return rootsCache.roots;
+  const roots = allRoots();
+  rootsCache = { at: now, roots };
+  return roots;
+}
+
 function qsaAll(selector) {
+  // Antes: allRoots() en CADA llamada (~22 por escaneo): cada una recorría
+  // TODO el DOM con querySelectorAll("*") para cazar shadow roots. Caché de
+  // 300 ms: dentro de una pasada el árbol no cambia; las mutaciones disparan
+  // re-escaneo por el MutationObserver.
   const out = [];
-  for (const root of allRoots()) {
+  for (const root of allRootsCached()) {
     out.push(...root.querySelectorAll(selector));
   }
   return out;
 }
+
+const canvasCaptureCache = new WeakMap(); // canvas -> {w, h, dataUrl|null}
 
 function scanImages() {
   // 1. Elementos <img> estándar con src, currentSrc y TODOS sus atributos
@@ -406,8 +475,14 @@ function scanImages() {
 
       if (name.includes("srcset")) {
         for (const c of parseSrcset(value)) add(c, "image", extra);
-      } else if (name.startsWith("data-") || value.startsWith("data:image/") || /^(\/|\.\/|\.\.\/|https?:|\/\/)/i.test(value) || EXT_GROUPS.image.test(value)) {
-        add(value, "image", extra);
+      } else if (
+        value.startsWith("data:image/") ||
+        EXT_GROUPS.image.test(value) ||
+        // data-* genéricos (data-testid="/x" → falso positivo): solo los
+        // atributos lazy-load conocidos aceptan valores tipo ruta.
+        (LAZY_ATTRS.includes(name) && /^(\/|\.\/|\.\.\/|https?:|\/\/)/i.test(value))
+      ) {
+        add(value, "image", { ...extra, baseUrl: img.ownerDocument?.baseURI });
       }
     }
   }
@@ -426,15 +501,31 @@ function scanImages() {
   }
 
   // 4. Elementos <canvas> con gráficos o renders (visores protegidos, editores, diagramas)
+  // Caché por elemento+dimensiones: antes se hacía toDataURL de CADA canvas
+  // ≥100×100 en CADA escaneo (carísimo, y cada captura nueva cambiaba la clave
+  // del store → crecimiento hasta el tope expulsando medios reales). Un canvas
+  // contaminado se marca fallido una vez y no se reintenta en cada pasada.
   for (const cvs of qsaAll("canvas")) {
+    if (cvs.width < 100 || cvs.height < 100) continue;
+    const prev = canvasCaptureCache.get(cvs);
+    if (prev && prev.w === cvs.width && prev.h === cvs.height) {
+      if (prev.dataUrl) add(prev.dataUrl, "image", { w: cvs.width, h: cvs.height, source: "canvas" });
+      continue;
+    }
+    let dataUrl = null;
     try {
-      if (cvs.width >= 100 && cvs.height >= 100) {
-        const dataUrl = cvs.toDataURL("image/png");
-        if (dataUrl && dataUrl.length >= 250) {
-          add(dataUrl, "image", { w: cvs.width, h: cvs.height, source: "canvas" });
-        }
-      }
-    } catch {}
+      dataUrl = cvs.toDataURL("image/png");
+    } catch {
+      dataUrl = null; // tainted: no reintentar
+    }
+    canvasCaptureCache.set(cvs, {
+      w: cvs.width,
+      h: cvs.height,
+      dataUrl: dataUrl && dataUrl.length >= 250 ? dataUrl : null,
+    });
+    if (dataUrl && dataUrl.length >= 250) {
+      add(dataUrl, "image", { w: cvs.width, h: cvs.height, source: "canvas" });
+    }
   }
 
   // 5. Enlaces <a> que apuntan directamente a imágenes de alta resolución
@@ -476,7 +567,7 @@ function scanNestedMediaLinks() {
     if (!rawHref || rawHref.startsWith("#") || rawHref.startsWith("javascript:") || rawHref.startsWith("mailto:")) continue;
 
     try {
-      const u = new URL(rawHref, location.href);
+      const u = new URL(rawHref, a.ownerDocument?.baseURI || location.href);
       for (const [key, val] of u.searchParams.entries()) {
         if (!val || typeof val !== "string" || val.length < 8) continue;
 
@@ -523,14 +614,16 @@ function scanDeepElementAttributes() {
 
       if (name === "src" || name === "currentsrc" || name === "srcset") continue;
 
-      if (val.startsWith("data:image/") || /^(https?:)?\/\//i.test(val)) {
-        const kind = classify(val);
-        if (kind) add(val, kind, { thumb });
+      // srcset ANTES que URL suelta: un valor `https://… 480w, https://… 800w`
+      // empezaba por https y `continue` lo descartaba entero sin añadir nada.
+      if (val.includes(",") && looksLikeSrcset(val)) {
+        for (const c of parseSrcset(val)) add(c, "image", { thumb });
         continue;
       }
 
-      if (val.includes(",") && (val.includes(" 1x") || val.includes(" 2x") || val.includes("w,") || val.includes("w "))) {
-        for (const c of parseSrcset(val)) add(c, "image", { thumb });
+      if (val.startsWith("data:image/") || /^(https?:)?\/\//i.test(val)) {
+        const kind = classify(val);
+        if (kind) add(val, kind, { thumb, baseUrl: el.ownerDocument?.baseURI });
         continue;
       }
 
@@ -698,19 +791,30 @@ function scanResourceTiming() {
 
 // 2. url(...) en todas las reglas CSS accesibles (recursivo: media/supports/
 // keyframes contienen reglas de estilo anidadas).
-function collectCssRuleUrls(rules) {
+function collectCssRuleUrls(rules, visitedSheets = new Set()) {
   for (const rule of rules) {
     try {
-      if (rule.type === 1 /* STYLE_RULE */) {
+      // STYLE_RULE (1) y FONT_FACE (5): ambos llevan cssText con url().
+      // @font-face se ignoraba: las fuentes eran invisibles para el panel.
+      if (rule.type === 1 || rule.type === 5) {
         const text = rule.cssText || "";
         if (!text.includes("url(")) continue;
         let m;
         URL_RE.lastIndex = 0;
         while ((m = URL_RE.exec(text))) {
-          if (m[2] && !m[2].startsWith("data:")) add(m[2], "image");
+          if (!m[2] || m[2].startsWith("data:")) continue;
+          if (/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(m[2])) add(m[2], "file");
+          else add(m[2], "image");
         }
       } else if (rule.cssRules) {
-        collectCssRuleUrls(rule.cssRules);
+        collectCssRuleUrls(rule.cssRules, visitedSheets);
+      } else if (rule.type === 3 && rule.styleSheet?.cssRules) {
+        // @import: las reglas importadas viven en rule.styleSheet (con guarda
+        // anti-ciclos por identidad de hoja).
+        if (!visitedSheets.has(rule.styleSheet)) {
+          visitedSheets.add(rule.styleSheet);
+          collectCssRuleUrls(rule.styleSheet.cssRules, visitedSheets);
+        }
       }
     } catch {
       /* regla malformada */
@@ -719,14 +823,32 @@ function collectCssRuleUrls(rules) {
 }
 
 function scanStylesheetUrls() {
-  for (const sheet of document.styleSheets) {
-    let rules = null;
+  // Todas las raíces accesibles (documento, shadow roots abiertos e iframes
+  // same-origin), no solo document.styleSheets. Las hojas se leen dentro de
+  // try: cross-origin lanza SecurityError al acceder a cssRules (esas URLs
+  // las cubre webRequest en el SW).
+  const visited = new Set();
+  const harvest = (rules) => {
+    if (!rules) return;
+    collectCssRuleUrls(rules, visited);
+  };
+  for (const root of allRootsCached()) {
     try {
-      rules = sheet.cssRules;
+      for (const sheet of root.styleSheets || []) {
+        try {
+          harvest(sheet.cssRules);
+        } catch {
+          /* cross-origin */
+        }
+      }
     } catch {
-      continue; // cross-origin sin CORS: cubierto por webRequest
+      /* raíz sin styleSheets */
     }
-    if (rules) collectCssRuleUrls(rules);
+    try {
+      for (const sheet of root.adoptedStyleSheets || []) harvest(sheet.cssRules);
+    } catch {
+      /* sin adoptedStyleSheets */
+    }
   }
 }
 
@@ -965,6 +1087,7 @@ function isOperantOwnMutation(target) {
 
 // Detectar contenido cargado dinámicamente (infinite scroll, SPAs).
 const observer = new MutationObserver((records) => {
+  if (contextDead) return;
   for (const r of records) {
     if (r.type === "attributes") {
       if (isOperantOwnMutation(r.target)) continue;
@@ -986,7 +1109,7 @@ function ensureObserved() {
   // light DOM) no provocaban ningún re-escaneo automático. Solo se observan
   // raíces accesibles: los shadow roots cerrados y los iframes cross-origin no
   // lo son por diseño de la plataforma.
-  for (const root of [document, ...allShadowRoots(), ...allIframeDocs()]) {
+  for (const root of allRootsCached()) {
     if (!root || observedRoots.has(root)) continue;
     observedRoots.add(root);
     try {
@@ -999,7 +1122,9 @@ function ensureObserved() {
   // FUERTES: sin poda, cada ruta SPA que monta y desmonta un web component, y
   // cada navegación de iframe same-origin (que crea un Document nuevo), deja
   // una entrada más y un observer vivo sobre un árbol que ya no existe.
-  if (observedRoots.size > 32) {
+  // Poda en cada pasada (antes solo al superar 32): referencias fuertes a
+  // raíces muertas retienen documentos enteros.
+  {
     for (const root of [...observedRoots]) {
       if (root === document) continue;
       if (root.isConnected === false) {
@@ -1015,6 +1140,7 @@ function ensureObserved() {
 }
 
 function fullScan() {
+  if (contextDead) return;
   const domImgCount = qsaAll("img, picture source, svg image, canvas, meta[property*='image']").length;
   const linkCount = qsaAll("a[href]").length;
   const deepCount = qsaAll("figure, [data-src], [data-lazy], [data-original], [data-url], [data-image], [data-full], [data-zoom], [data-highres], [data-thumb], [data-media], [data-sources], [data-meta], [m], script[type='application/ld+json']").length;
@@ -1082,6 +1208,7 @@ let lastScanMs = 0;
 const RESCAN_MIN_WAIT_MS = 2000;
 
 function scheduleRescan() {
+  if (contextDead) return;
   const now = Date.now();
   if (!rescanFirstPendingAt) rescanFirstPendingAt = now;
 
@@ -1224,6 +1351,15 @@ function cancelActiveScan() {
 
 // --- Mensajería con el service worker y el panel ---
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === "operant-kill-generation") {
+    contextDead = true;
+    shutdownOperantUI();
+    try { sendResponse({ ok: true }); } catch {}
+    return;
+  }
+  // Generación expirada: no responder nada (si respondiéramos "scan" con
+  // nuestro store viejo, competiríamos con la generación vigente).
+  if (contextDead) return;
   if (msg?.type === "scan") {
     sendResponse({ items: [...store.values()] });
     return;
@@ -1271,9 +1407,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === "rec-start" || msg?.type === "rec-stop" || msg?.type === "rec-cancel") {
     // Puente SW → recorder (mundo MAIN) vía postMessage entre mundos.
     const cmd = msg.type === "rec-start" ? "start" : msg.type === "rec-stop" ? "stop" : "cancel";
-    const installed = !!window.__operantRecorderInstalled && window.__operantRecEpoch === REC_EPOCH;
+    const installed = !!window.__operantRecorderInstalled && window.__operantRecEpoch === REC_EPOCH && !!recToken;
     if (installed) {
-      window.postMessage({ __operantRecCmd: true, cmd, epoch: REC_EPOCH }, "*");
+      window.postMessage({ __operantRecCmd: true, cmd, epoch: REC_EPOCH, token: recToken }, window.location.origin);
     }
     sendResponse({ ok: true, installed });
     return;
@@ -1281,15 +1417,36 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 // --- Puente del modo grabación: recorder (mundo MAIN) → SW ---
-// Todos los mensajes del recorder llevan __operantRec y EPOCH (solo se
-// retransmite la generación vigente; las entregas de generaciones huérfanas
-// se descartan). Los comandos del otro sentido llevan __operantRecCmd.
-const REC_EPOCH = "r2"; // mantener en sincronía con recorder-main.js
+// Token por carga del recorder: el recorder (document_start, antes que los
+// scripts de la página) genera un secreto aleatorio en su clausura —nunca en
+// `window`— y lo anuncia UNA vez en su mensaje "hello", cuando la página aún
+// no tiene listeners registrados. El content lo fija de ese único hello y a
+// partir de ahí solo retransmite mensajes con ese token. La constante pública
+// anterior ("r2") permitía a cualquier script de la página falsificar
+// comandos y chunks; un secreto por carga obliga a espiar el canal en el
+// instante inicial. Limitación honesta: un recorder reinyectado de una
+// generación anterior comparte epoch pero no token → la grabación no arranca
+// hasta recargar la página (degradación elegante, no inseguridad).
+const REC_EPOCH = "r3"; // mantener en sincronía con recorder-main.js
+let recToken = null;
+const blobInfoMap = new Map(); // blob: URL -> {mime, isMSE} (correlación DCT-12)
 
 window.addEventListener("message", (event) => {
   if (event.source !== window) return;
   const msg = event.data;
   if (!msg || !msg.__operantRec || msg.epoch !== REC_EPOCH) return;
+  if (msg.type === "blob-map" && typeof msg.url === "string") {
+    if (!recToken || msg.token === recToken) {
+      if (blobInfoMap.size >= 100) blobInfoMap.delete(blobInfoMap.keys().next().value);
+      blobInfoMap.set(msg.url, { mime: msg.mime || "", isMSE: !!msg.isMSE });
+    }
+    return;
+  }
+  if (msg.type === "hello") {
+    if (!recToken && typeof msg.token === "string" && msg.token.length >= 16) recToken = msg.token;
+    return;
+  }
+  if (!recToken || msg.token !== recToken) return;
   ctxSend({ type: "rec-relay", payload: msg }).catch(() => {});
 });
 
@@ -1901,8 +2058,12 @@ function overlayButtonsFor(el) {
     let m3u8 = null;
     let mpd = null;
     let fallback = null;
+    // Tipo esperado según el MIME que el hook de createObjectURL registró
+    // para este blob: (audio MSE busca candidatos de audio, no de vídeo).
+    const blobMime = blobInfoMap.get(url)?.mime || "";
+    const wantType = blobMime.startsWith("audio") ? "audio" : "video";
     for (const it of store.values()) {
-      if (it.source === "network" && it.type === "video" && it.url.startsWith("http")) {
+      if (it.source === "network" && it.type === wantType && it.url.startsWith("http")) {
         // Preferir M3U8 (HLS muxed: se descarga íntegro en el navegador);
         // el MPD de X trae audio separado y exige remux con el companion.
         if (/\.m3u8(?:[?#].*)?$/i.test(it.url)) {
@@ -1915,9 +2076,9 @@ function overlayButtonsFor(el) {
         }
         // Manifiestos aparte; el filtro de init (nombre o tamaño diminuto)
         // solo aplica a URLs de media, no a m3u8/mpd (siempre pequeños).
-        const looksLikeInit = /init/i.test(it.url) || (Number.isFinite(it.sizeKB) && it.sizeKB > 0 && it.sizeKB < 50);
+        const looksLikeInit = /(?:^|[\/._-])(?:init|header)(?:[\/._-]|$)/i.test(it.url) || (Number.isFinite(it.sizeKB) && it.sizeKB > 0 && it.sizeKB < 50);
         if (looksLikeInit) continue;
-        if (/\.(mp4|webm|mov|mkv)(?:[?#].*)?$/i.test(it.url)) {
+        if ((wantType === "audio" ? /\.(mp3|m4a|aac|ogg|opus|wav)(?:[?#].*)?$/i : /\.(mp4|webm|mov|mkv)(?:[?#].*)?$/i).test(it.url)) {
           url = it.url;
           fallback = fallback || url;
         }
@@ -2834,6 +2995,18 @@ chrome.storage.onChanged.addListener((changes, area) => {
     @keyframes operant-pop-in {
       from { opacity: 0; transform: translateY(-3px); }
       to { opacity: 1; transform: translateY(0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #operant-page-overlay *, #operant-popover *, #operant-overlay-toast {
+        animation: none !important;
+        transition: none !important;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #operant-page-overlay *, #operant-popover *, #operant-overlay-toast {
+        animation: none !important;
+        transition: none !important;
+      }
     }
     #operant-popover .operant-pop-title {
       font-weight: 600;

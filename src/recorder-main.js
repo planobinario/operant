@@ -22,7 +22,7 @@
 // las envolturas viejas quedan encadenadas por debajo (inofensivas) y sus
 // entregas se descartan por falta de epoch.
 
-const REC_EPOCH = "r2";
+const REC_EPOCH = "r3";
 
 (function () {
   "use strict";
@@ -31,15 +31,32 @@ const REC_EPOCH = "r2";
   // < 128, que ignora "world"): no hacer nada en ese caso.
   if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id) return;
   if (window.__operantRecEpoch === REC_EPOCH) return; // misma generación ya instalada
-  window.__operantRecorderInstalled = true;
   window.__operantRecEpoch = REC_EPOCH;
+
+  // Token por carga: secreto en esta clausura (NUNCA en window). Se anuncia
+  // una sola vez en el "hello" de arranque —document_start, antes de que la
+  // página tenga listeners— y a partir de ahí content.js solo retransmite
+  // mensajes que lo porten, y este hook solo acepta comandos que lo porten.
+  // Sustituye a la constante pública "r2" que cualquier script falsificaba.
+  const REC_TOKEN = (() => {
+    try {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    } catch {
+      return "tok" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    }
+  })();
 
   const CHUNK_RAW = 600 * 1024; // bytes por chunk base64 (< 1 MB del host)
 
+  const MAX_TRACK_BYTES = 2 * 1024 * 1024 * 1024; // cota por pista: captura acotada
   const state = {
     capturing: false,
+    delivering: false,
     nextId: 1,
     sources: new Map(), // msId -> { id, tracks: Map<track, {init, segments, bytes, mimeType}> }
+    sourcesByMs: new WeakMap(), // MediaSource -> src (lookup O(1) y recolectable)
     statsTimer: null,
   };
 
@@ -74,29 +91,42 @@ const REC_EPOCH = "r2";
   }
 
   function getOrCreateSource(ms) {
-    for (const src of state.sources.values()) {
-      if (src.ms === ms) return src;
-    }
+    const existing = state.sourcesByMs.get(ms);
+    if (existing) return existing;
     const src = { id: state.nextId++, ms, tracks: new Map(), bytes: 0 };
     state.sources.set(src.id, src);
+    state.sourcesByMs.set(ms, src);
     return src;
   }
 
+  function mimeFamily(mimeType) {
+    return String(mimeType || "").split(";")[0].trim().toLowerCase();
+  }
+
+  // Devuelve null si ya hay una pista de ese kind con OTRA familia de MIME:
+  // dos SourceBuffer de vídeo incompatibles compartían track y se
+  // intercalaban en el mismo fichero (corrupción). El primer buffer manda.
   function getOrCreateTrack(src, mimeType) {
     const kind = trackKind(mimeType);
-    if (!src.tracks.has(kind)) {
-      src.tracks.set(kind, { kind, mimeType: mimeType || "", init: null, segments: [], bytes: 0 });
+    const existing = src.tracks.get(kind);
+    if (existing) {
+      if (existing.mimeType && mimeFamily(existing.mimeType) !== mimeFamily(mimeType)) return null;
+      return existing;
     }
-    return src.tracks.get(kind);
+    const track = { kind, mimeType: mimeType || "", init: null, segments: [], bytes: 0 };
+    src.tracks.set(kind, track);
+    return track;
   }
 
   function captureBuffer(track, u8) {
+    if (!track) return;
     const isInit = isInitSegment(u8) || (track.init === null && track.segments.length === 0);
     if (isInit) {
       track.init = u8; // el init más reciente es el vigente
       return;
     }
     if (!state.capturing) return;
+    if (track.bytes + u8.byteLength > MAX_TRACK_BYTES) return; // cota: no seguir acumulando
     track.segments.push(u8);
     track.bytes += u8.byteLength;
   }
@@ -104,12 +134,16 @@ const REC_EPOCH = "r2";
   // --- Hook de MediaSource.addSourceBuffer (idempotente) ---
 
   if (typeof MediaSource === "undefined" || !MediaSource.prototype.addSourceBuffer) return;
+  // La bandera "installed" SOLO tras confirmar soporte: antes se fijaba
+  // siempre y las páginas sin MSE anunciaban grabación disponible en verde.
+  window.__operantRecorderInstalled = true;
   const origAddSourceBuffer = MediaSource.prototype.addSourceBuffer;
   MediaSource.prototype.addSourceBuffer = function (mimeType) {
     const sb = origAddSourceBuffer.call(this, mimeType);
     try {
       const src = getOrCreateSource(this);
       const track = getOrCreateTrack(src, mimeType);
+      if (!track) return sb; // familia incompatible con la pista ya capturada
       const origAppend = sb.appendBuffer;
       sb.appendBuffer = function (data) {
         try {
@@ -129,13 +163,38 @@ const REC_EPOCH = "r2";
     return sb;
   };
 
+  // --- Hook de URL.createObjectURL: correlación blob: ↔ tipo/MSE ---
+  // Sin esto, un <video src="blob:…"> es opaco: el content solo puede adivinar
+  // su stream de red. Registrar qué blob creó qué MediaSource (y su MIME)
+  // permite al resolutor descartar candidatos del tipo equivocado.
+  try {
+    const origCreateObjectURL = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = function (obj) {
+      const url = origCreateObjectURL(obj);
+      try {
+        const isMSE = typeof MediaSource !== "undefined" && obj instanceof MediaSource;
+        send({ type: "blob-map", url, mime: (obj && obj.type) || "", isMSE });
+      } catch {
+        /* el hook nunca debe romper la página */
+      }
+      return url;
+    };
+  } catch {
+    /* sin hook: la resolución por heurística sigue como hasta ahora */
+  }
+
   // --- Protocolo de mensajes con el content script (mismo window) ---
 
   function send(msg) {
     msg.__operantRec = true;
     msg.epoch = REC_EPOCH;
+    msg.token = REC_TOKEN;
     window.postMessage(msg, window.location.origin);
   }
+
+  // Anuncio único del token (ver REC_TOKEN). Los comandos exigen este token:
+  // un script de página que no haya espiado este hello no puede falsificarlos.
+  send({ type: "hello" });
 
   function stats() {
     let bytes = 0;
@@ -182,6 +241,8 @@ const REC_EPOCH = "r2";
   }
 
   async function stopAndDeliver() {
+    if (state.delivering) return; // doble stop: la segunda entrega reenviaría todo
+    state.delivering = true;
     state.capturing = false;
     if (state.statsTimer) {
       clearInterval(state.statsTimer);
@@ -190,8 +251,10 @@ const REC_EPOCH = "r2";
     const src = largestSource();
     if (!src) {
       send({ type: "stopped", error: "No se ha capturado ningún buffer MSE." });
+      state.delivering = false;
       return;
     }
+    const deliveredBytes = [...src.tracks.values()].reduce((n, t) => n + t.bytes, 0);
     // Entrega pista a pista: init primero, luego segmentos troceados.
     const tracks = [...src.tracks.values()].filter((t) => t.segments.length > 0 || (t.init && t.init.byteLength));
     for (const t of tracks) {
@@ -206,26 +269,33 @@ const REC_EPOCH = "r2";
       for (const piece of pieces) {
         for (let off = 0; off < piece.byteLength; off += CHUNK_RAW) {
           const slice = piece.subarray(off, Math.min(piece.byteLength, off + CHUNK_RAW));
-          i++;
+          // Índice 0-based y contiguo por pista: el SW valida la secuencia y
+          // aborta si falta uno (antes el índice se calculaba y se descartaba).
           send({ type: "track-chunk", track: t.kind, index: i, of: totalChunks, data: u8ToB64(slice) });
+          i++;
           // Ceder el bucle entre chunks para no bloquear el hilo del reproductor.
           await new Promise((r) => setTimeout(r, 0));
         }
       }
       send({ type: "track-end", track: t.kind, chunks: i });
+      // Tras entregar: vaciar los segmentos de esta pista. Antes quedaban
+      // retenidos y la SIGUIENTE grabación re-entregaba la anterior entera.
+      t.segments = [];
+      t.bytes = 0;
     }
     send({
       type: "stopped",
-      bytes: [...src.tracks.values()].reduce((n, t) => n + t.bytes, 0),
+      bytes: deliveredBytes,
       tracks: tracks.length,
     });
+    state.delivering = false;
   }
 
   window.addEventListener("message", (event) => {
     if (event.source !== window) return;
     if (window.__operantRecEpoch !== REC_EPOCH) return; // solo la última generación
     const msg = event.data;
-    if (!msg || !msg.__operantRecCmd || msg.epoch !== REC_EPOCH) return;
+    if (!msg || !msg.__operantRecCmd || msg.epoch !== REC_EPOCH || msg.token !== REC_TOKEN) return;
     try {
       if (msg.cmd === "start") {
         if (drmDetected) {
