@@ -560,6 +560,134 @@ const panelEval = (p, expr, label, ms = 12000) =>
   await panel7.close().catch(() => {});
   await tabPhotos.close().catch(() => {});
 
+  // ============ A8: Carpeta destino FS Access (picker simulado) ============
+  // El picker nativo no es conducible en headless; se simula el handle (con
+  // queryPermission granted) y se verifica la rama FS de dlDeliver de verdad:
+  // el fichero se escribe en el handle, no en el gestor de descargas.
+  console.log("== A8. Carpeta destino FS Access (handle simulado) ==");
+  const panel8 = await browser.newPage();
+  await panel8.evaluateOnNewDocument(() => {
+    window.__fsWritten = [];
+    const fakeDir = {
+      kind: "directory",
+      name: "CarpetaPrueba",
+      async queryPermission() { return "granted"; },
+      async requestPermission() { return "granted"; },
+      async getFileHandle(name) {
+        return {
+          kind: "file",
+          name,
+          async createWritable() {
+            const parts = [];
+            return {
+              async write(b) { parts.push(b); },
+              async close() { window.__fsWritten.push({ name, size: parts.reduce((a, p) => a + (p.size ?? p.byteLength ?? 0), 0) }); },
+              async abort() {},
+            };
+          },
+        };
+      },
+    };
+    window.showDirectoryPicker = async () => fakeDir;
+  });
+  await panel8.goto(`chrome-extension://${extId}/panel/panel.html?operant-debug`, { waitUntil: "domcontentloaded" });
+  await sleep(900);
+  await panel8.evaluate(`document.getElementById('btnPickDir').click()`);
+  await sleep(600);
+  const fsLabel = await panel8.evaluate(`document.getElementById('fsDirName').textContent`);
+  check(fsLabel === "CarpetaPrueba", `carpeta destino elegida visible (${fsLabel})`);
+  await panel8.evaluate(`window.__operant.startDl({ url: '${FIXTURE}/media/sample.zip', filename: 'fs-audit.zip' })`);
+  await panel8.waitForFunction(() => {
+    const j = window.__operant.dlState();
+    return j.length && j[0].status === "done";
+  }, { timeout: 30000 }).catch(() => {});
+  const fsWritten = await panel8.evaluate(`window.__fsWritten`);
+  const zipSize = fs.statSync(path.join(__dirname, "fixtures/media/sample.zip")).size;
+  check(fsWritten.length === 1 && fsWritten[0].name === "fs-audit.zip" && fsWritten[0].size === zipSize,
+    `escrito en la carpeta destino (${JSON.stringify(fsWritten)}, esperado ${zipSize} bytes)`);
+  await panel8.close().catch(() => {});
+
+  // ============ A9: Grabacion de pantalla (captura simulada) ============
+  // tabCapture real exige invocacion autentica en la pestana (no simulable
+  // en headless): se sustituye el origen por un canvas.captureStream y se
+  // verifica el pipeline completo (MediaRecorder -> OPFS -> entrega).
+  console.log("== A9. Grabacion de pantalla (captura simulada) ==");
+  const panel9 = await browser.newPage();
+  await panel9.evaluateOnNewDocument(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 320;
+    canvas.height = 180;
+    const ctx = canvas.getContext("2d");
+    let x = 0;
+    setInterval(() => {
+      ctx.fillStyle = `hsl(${(x += 7) % 360} 70% 50%)`;
+      ctx.fillRect(0, 0, 320, 180);
+    }, 100);
+    try {
+      chrome.tabCapture = {
+        capture: (opts, cb) => {
+          const s = canvas.captureStream(10);
+          if (cb) cb(s);
+          return Promise.resolve(s);
+        },
+      };
+    } catch {}
+    try {
+      const orig = chrome.permissions;
+      chrome.permissions = { ...orig, contains: async () => true, request: async () => true };
+    } catch {}
+  });
+  await panel9.goto(`chrome-extension://${extId}/panel/panel.html?operant-debug`, { waitUntil: "domcontentloaded" });
+  await sleep(900);
+  await panel9.click("#btnScreenRec");
+  await sleep(2500);
+  const rec1 = await panel9.evaluate(`({
+    pressed: document.getElementById('btnScreenRec').getAttribute('aria-pressed'),
+    jobs: window.__operant.dlState(),
+  })`);
+  check(rec1.pressed === "true" && rec1.jobs.some((j) => j.kind === "screenrec" && j.received > 0),
+    `grabando con job screenrec (${JSON.stringify(rec1.jobs.map((j) => [j.kind, j.status, j.received]))})`);
+  await panel9.click("#btnScreenRec");
+  await panel9.waitForFunction(() => {
+    const j = window.__operant.dlState().find((x) => x.kind === "screenrec");
+    return j && j.status === "done";
+  }, { timeout: 30000 }).catch(() => {});
+  const rec2 = await panel9.evaluate(`({
+    status: document.getElementById('statusText').textContent,
+    jobs: window.__operant.dlState(),
+  })`);
+  check(rec2.jobs.some((j) => j.kind === "screenrec" && j.status === "done" && j.received > 0),
+    `grabacion guardada como trabajo completado (${JSON.stringify(rec2.jobs.map((j) => [j.kind, j.status, j.received]))})`);
+  check(/Grabación guardada|Recording saved/.test(rec2.status), `estado final de grabacion visible ("${rec2.status}")`);
+  await panel9.close().catch(() => {});
+
+  // ============ A10: DASH de una pista por la card ============
+  console.log("== A10. DASH en navegador desde la card (sin companion) ==");
+  const panel10 = await browser.newPage();
+  await panel10.goto(`chrome-extension://${extId}/panel/panel.html?operant-debug`, { waitUntil: "domcontentloaded" });
+  await sleep(900);
+  await panel10.evaluate(`window.__operant.pin = true`);
+  await panel10.evaluate(`window.__operant.setState(${JSON.stringify([{ url: FIXTURE + "/media/dash-test.mpd", type: "video", ext: "mpd", domain: "localhost", sizeKB: null }])}, { tab: "video" })`);
+  await sleep(600);
+  // La toolbar de la card es hover-revelada (no clicable por Puppeteer sin
+  // hover): se revela con hover y se activa por DOM, que dispara el mismo
+  // listener que un clic real.
+  await panel10.hover("#grid .card").catch(() => {});
+  await sleep(300);
+  await panel10.evaluate(`document.querySelector('#grid .card button[aria-label="Descargar vídeo"], #grid .card button[aria-label="Download video"]')?.click()`);
+  await panel10.waitForFunction(() => {
+    const j = window.__operant.dlState().find((x) => x.kind === "dash");
+    return j && j.status === "done";
+  }, { timeout: 30000 }).catch(() => {});
+  const dashState = await panel10.evaluate(`({
+    status: document.getElementById('statusText').textContent,
+    jobs: window.__operant.dlState(),
+  })`);
+  check(dashState.jobs.some((j) => j.kind === "dash" && j.status === "done" && j.received > 0),
+    `job DASH completado (${JSON.stringify(dashState.jobs.map((j) => [j.kind, j.status, j.received]))})`);
+  check(dashState.status.includes("Descargado DASH"), `estado de fin DASH visible ("${dashState.status}")`);
+  await panel10.close().catch(() => {});
+
   console.log(`\n===== AUDITORIA PANEL: ${PASS} PASS / ${FAIL} FAIL =====`);
   await browser.close();
   process.exit(FAIL ? 1 : 0);

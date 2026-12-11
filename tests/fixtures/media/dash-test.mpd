@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD mediaPresentationDuration="PT8S" minBufferTime="PT1S" type="static" xmlns="urn:mpeg:dash:schema:mpd:2011">
+  <Period>
+    <AdaptationSet mimeType="video/mp4" segmentAlignment="true">
+      <Representation id="v720" codecs="avc1.640028" bandwidth="2500000" width="1280" height="720">
+        <SegmentTemplate timescale="1" duration="4" startNumber="0" initialization="dash-init-$RepresentationID$.mp4" media="dash-seg$Number$.m4s"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>

@@ -143,7 +143,7 @@ const API_REQUIRES_PERMISSION = {
 
 const usedApiNamespaces = new Set();
 for (const s of sources) {
-  for (const m of s.text.matchAll(/\bchrome\.([a-zA-Z]+)\./g)) {
+  for (const m of s.text.matchAll(/\bchrome\.([a-zA-Z][a-zA-Z0-9]*)\./g)) {
     usedApiNamespaces.add(`chrome.${m[1]}`);
   }
 }
@@ -190,6 +190,7 @@ const API_MIN_CHROME = {
   "chrome.downloads.onChanged": 20,
   "chrome.downloads.onDeterminingFilename": 73,
   "chrome.tabCapture.capture": 32,
+  "chrome.i18n.getMessage": 32,
   "chrome.contextMenus.create": 32,
   "chrome.contextMenus.onClicked": 32,
   // Red.
@@ -236,7 +237,7 @@ const API_MIN_CHROME = {
 // APIs presentes literalmente en el codigo, para el aviso agregado.
 const literalApiUse = new Set();
 for (const s of sources) {
-  for (const m of s.text.matchAll(/\b(?:chrome|browser)\.[a-zA-Z]+(?:\.[a-zA-Z]+)?/g)) {
+  for (const m of s.text.matchAll(/\b(?:chrome|browser)\.[a-zA-Z][a-zA-Z0-9]*(?:\.[a-zA-Z][a-zA-Z0-9]*)?/g)) {
     literalApiUse.add(m[0]);
   }
 }
