@@ -45,6 +45,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   host:
@@ -53,19 +55,65 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Instalar Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Instalar dependencias JS
+        run: npm ci --ignore-scripts
+
+      - name: Puerta de tests JS antes de compilar nada
+        # npm test = sintaxis + unitarios (incl. packaging, que construye los
+        # zips si faltan) + manifest + secretos + extension ID + versión +
+        # vendor. Un tag no se publica con la suite en rojo.
+        run: npm test
+
+      - name: El tag debe coincidir con la versión de package.json
+        # Un tag v0.5.0 con un package.json en 0.4.1 publicaría un release
+        # cuya extensión se identifica con otra versión que el host.
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${TAG#v}"
+          VER=$(node --input-type=module -e "import { readFileSync } from 'node:fs'; console.log(JSON.parse(readFileSync('package.json', 'utf8')).version)")
+          if [ "$TAG" != "$VER" ]; then
+            echo "::error::el tag '$TAG' no coincide con package.json ('$VER')"
+            exit 1
+          fi
+          echo "Tag y package.json coinciden: $VER"
+
       - name: Instalar el toolchain de Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Comprobar coherencia de versiones
-        # Un tag v0.5.0 con un Cargo.toml en 0.4.1 produciría un host que se
-        # identifica con otra versión que la extensión que lo llama.
-        run: node scripts/check-version.mjs
-
       - name: Tests del host
-        run: cargo test --manifest-path native-host-rs/Cargo.toml
+        run: cargo test --locked --manifest-path native-host-rs/Cargo.toml
 
       - name: Compilar en release
         run: cargo build --release --locked --manifest-path native-host-rs/Cargo.toml
+
+      - name: Contrato del protocolo contra el binario de release
+        # El mismo contrato que corre en CI, aquí contra el .exe que se va a
+        # publicar: si este binario no habla v1/v2 como debe, no sale.
+        shell: bash
+        run: |
+          BIN=""
+          for candidate in \
+            native-host-rs/target/release/operant-host.exe \
+            native-host-rs/target/release/operant-host; do
+            if [ -f "$candidate" ]; then BIN="$candidate"; break; fi
+          done
+          if [ -z "$BIN" ]; then
+            echo "::error::no se encontró el binario del host tras cargo build"
+            exit 1
+          fi
+          node tests/native/contract.mjs "$BIN"
+
+      - name: Construir los paquetes de la extensión (Chromium + Firefox)
+        run: |
+          npm run build
+          npm run build:firefox
 
       - name: Calcular el SHA-256
         # El checksum es lo que permite al usuario verificar que el binario que
@@ -79,6 +127,24 @@ jobs:
           Write-Host "SHA-256: $hash"
           Get-Item $exe | Select-Object Name, Length
 
+      - name: Ensamblar assets y SHA256SUMS
+        # Los dos zips de web-ext comparten nombre (nombre+versión): se copian
+        # a dist-assets/ con sufijo de destino para poder publicar ambos, y
+        # SHA256SUMS cubre TODOS los assets del release (exe + zips).
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER=$(node --input-type=module -e "import { readFileSync } from 'node:fs'; console.log(JSON.parse(readFileSync('package.json', 'utf8')).version)")
+          mkdir -p dist-assets
+          cp native-host-rs/target/release/operant-host.exe dist-assets/operant-host.exe
+          cp operant-host.exe.sha256 dist-assets/
+          cp web-ext-artifacts/chromium/*.zip "dist-assets/operant-${VER}-chromium.zip"
+          cp web-ext-artifacts/firefox/*.zip "dist-assets/operant-${VER}-firefox.zip"
+          cd dist-assets
+          sha256sum operant-host.exe "operant-${VER}-chromium.zip" "operant-${VER}-firefox.zip" > SHA256SUMS
+          cat SHA256SUMS
+          ls -la
+
       - name: Comprobar que el binario no está en el índice de git
         # Cinturón y tirantes: si alguien lo commitea, el tag no debe distribuirlo
         # dos veces ni publicar algo que no se puede revisar.
@@ -90,6 +156,19 @@ jobs:
             exit 1
           }
 
+      - name: Atestar la procedencia del build
+        # actions/attest-build-provenance firma una atestación SLSA del
+        # workflow que produjo estos artefactos (exe + zips): enlaza el asset
+        # descargado con este commit y este workflow, no solo con un hash
+        # pegado en el cuerpo del release. Requiere id-token/attestations
+        # (declarados arriba a nivel de workflow).
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist-assets/operant-host.exe
+            dist-assets/operant-*-chromium.zip
+            dist-assets/operant-*-firefox.zip
+
       - name: Publicar el release
         uses: softprops/action-gh-release@v2
         with:
@@ -98,8 +177,11 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            native-host-rs/target/release/operant-host.exe
-            operant-host.exe.sha256
+            dist-assets/operant-host.exe
+            dist-assets/operant-host.exe.sha256
+            dist-assets/operant-*-chromium.zip
+            dist-assets/operant-*-firefox.zip
+            dist-assets/SHA256SUMS
           body: |
             ## Host nativo de Windows
 
@@ -114,6 +196,9 @@ jobs:
             ```
 
             El resultado debe coincidir con el de `operant-host.exe.sha256`.
+            El fichero `SHA256SUMS` cubre todos los assets de este release
+            (`.exe` y ambos `.zip` de la extensión), y la procedencia del
+            build queda atestada (SLSA provenance) en la propia release.
 
             ### Firma
 

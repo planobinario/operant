@@ -5,17 +5,16 @@
 # build del host nativo, empaquetado— era manual y local, lo que hacía posible
 # que un diff de miles de líneas llegara a producción sin comprobar nada.
 #
-# Esta CI es deliberadamente rápida y de dos capas:
-#   1. `quality`  — sintaxis + tests unitarios + lint de la extensión + Rust.
-#      Es la que bloquea el merge. Tarda menos de un minuto.
-#   2. `integration` — la verificación real en Chrome (Puppeteer) y el build de
-#      Firefox. Tarda minutos y descarga un Chrome, así que va aparte.
-#
-# Lo que esta CI NO cubre todavía (y está anotado en el README como deuda):
-#   - Firefox real (Playwright sobre dist-firefox/)
-#   - Métricas de cobertura (no hay umbral porque la cobertura de líneas no
-#     describe este código: casi todo es parseo y E/S con APIs del navegador)
-#   - Pruebas de descarga con bytes verificados en disco
+# Esta CI tiene tres capas:
+#   1. `quality`    — sintaxis + tests unitarios + lint de la extensión + Rust,
+#      en matriz ubuntu(node 20/22) + windows(node 22): el código `cfg(windows)`
+#      del host solo se compila/ejecuta en Windows, y el contrato del protocolo
+#      se verifica contra el binario real en ambos sistemas. Bloquea el merge.
+#   2. `integration` — verificación real en Chrome for Testing PINNEADO
+#      (tests/chrome-version.txt, con caché) en modo estricto, auditoría del
+#      panel, builds de Chromium/Firefox y baseline de lint por fichero.
+#   3. `firefox`    — Gecko real: descarga el tarball oficial de Firefox y
+#      arranca dist-firefox/ como add-on temporal (tests/firefox/run-gecko.mjs).
 
 name: CI
 
@@ -35,14 +34,24 @@ permissions:
 
 jobs:
   quality:
-    name: Sintaxis, unitarios, lint de extensión y host nativo
-    runs-on: ubuntu-latest
+    name: Sintaxis, unitarios, lint de extensión y host nativo (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: 20
+          - os: ubuntu-latest
+            node: 22
+          - os: windows-latest
+            node: 22
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "${{ matrix.node }}"
           cache: npm
 
       - name: Instalar dependencias
@@ -52,6 +61,7 @@ jobs:
         # El .gitignore tuvo un `*.zip` global que excluía los fixtures que el
         # caso 04 del harness verifica, de modo que el test fallaba en un clon
         # limpio. Este paso es la red que evita que vuelva a pasar.
+        shell: bash
         run: |
           test -f tests/fixtures/media/sample.zip || {
             echo "::error::falta tests/fixtures/media/sample.zip (¿regla de .gitignore demasiado amplia?)"
@@ -69,6 +79,8 @@ jobs:
         run: npm run lint
 
       - name: Tests unitarios
+        # Incluye packaging.test.js, que si faltan los zips los CONSTRUYE
+        # (npm run build + build:firefox): nada de saltarse la verificación.
         run: npm run test:unit
 
       - name: Coherencia del extension ID
@@ -96,34 +108,58 @@ jobs:
         # forma de cerrarlo (por eso el historial se reescribió y el ID cambió).
         run: node scripts/check-no-secrets.mjs
 
-      - name: Rust — formato
+      - name: Vendor verificado (SHA-256 + licencias)
+        # src/vendor/ es código de terceros minificado: si cambia un byte, el
+        # hash de vendor.lock.json no coincide y hay que revisar el upstream.
+        run: npm run check:vendor
+
+      - name: Rust — instalar toolchain con rustfmt
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
 
+      - name: Rust — formato
+        # Antes este paso solo INSTALABA rustfmt y nunca lo ejecutaba.
+        run: cargo fmt --manifest-path native-host-rs/Cargo.toml -- --check
+
       - name: Rust — clippy sin warnings
-        run: cargo clippy --manifest-path native-host-rs/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path native-host-rs/Cargo.toml --all-targets -- -D warnings
 
       - name: Rust — tests
-        run: cargo test --manifest-path native-host-rs/Cargo.toml
-
-
+        run: cargo test --locked --manifest-path native-host-rs/Cargo.toml
 
       - name: Contrato del protocolo nativo (binario real)
         # Requiere compilar el host: testear una reimplementación en JS del
         # protocolo solo comprobaría que el JS coincide consigo mismo. El
         # contrato tiene dos formas vivas (v1 plano y v2 envelope) y hay
         # usuarios con un .exe viejo instalado, así que la compatibilidad se
-        # verifica contra el binario que se distribuye.
+        # verifica contra el binario que se distribuye. Shell bash con
+        # resolución por existencia: en Linux el binario es `operant-host`,
+        # en Windows `operant-host.exe` (pedir el .exe en ubuntu era
+        # directamente imposible).
+        shell: bash
         run: |
           cargo build --release --locked --manifest-path native-host-rs/Cargo.toml
-          node tests/native/contract.mjs native-host-rs/target/release/operant-host.exe
+          BIN=""
+          for candidate in \
+            native-host-rs/target/release/operant-host.exe \
+            native-host-rs/target/release/operant-host \
+            native-host/operant-host.exe \
+            native-host/operant-host; do
+            if [ -f "$candidate" ]; then BIN="$candidate"; break; fi
+          done
+          if [ -z "$BIN" ]; then
+            echo "::error::no se encontró el binario del host tras cargo build"
+            exit 1
+          fi
+          echo "Host bajo prueba: $BIN"
+          node tests/native/contract.mjs "$BIN"
 
       - name: Subir resultados de los tests
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: unit-test-logs
+          name: unit-test-logs-${{ matrix.os }}-node${{ matrix.node }}
           path: |
             tests/results/*.json
           retention-days: 7
@@ -148,13 +184,41 @@ jobs:
         # El harness asume que existen; en un clon limpio hay que generarlos.
         run: npm run test:fixtures
 
-      - name: Descargar Chrome for Testing
-        run: npx --yes @puppeteer/browsers install chrome@stable
+      - name: Dependencias del sistema para Chrome for Testing
+        # El binario de CfT es un Chrome pelado: necesita las libs
+        # X/ATK/NSS/etc del sistema. En una imagen sin ellas falla al arrancar
+        # con `error while loading shared libraries` (visto en local): esta
+        # instalación las deja presentes también si el runner viniera pelado.
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libnss3 libnspr4 \
+            libatk1.0-0t64 libatk-bridge2.0-0t64 \
+            libcups2t64 libdrm2 libexpat1 libglib2.0-0t64 \
+            libxcb1 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+            libgbm1 libasound2t64 libpango-1.0-0 libcairo2 libdbus-1-3
 
-      - name: Verificación de extremo a extremo (modo local, sin red externa)
+      - name: Caché de Chrome for Testing (build pinneado)
+        # El build sale de tests/chrome-version.txt (el resolver de los
+        # harnesses descarga ESE, no un @stable flotante) y la caché se invalida
+        # cuando cambia el pin.
+        uses: actions/cache@v4
+        with:
+          path: tests/.chrome
+          key: chrome-for-testing-${{ hashFiles('tests/chrome-version.txt') }}
+          restore-keys: |
+            chrome-for-testing-
+
+      - name: Verificación de extremo a extremo (modo local estricto, sin red externa)
         # Modo local: no incluye los casos contra sitios públicos, que fallan
-        # por anti-bot (403) y hacen la CI no determinista.
-        run: npm run test:verify
+        # por anti-bot (403) y hacen la CI no determinista. --strict convierte
+        # WARN en fallo y exige host con pong (caso 10): nada de verdes vacíos.
+        # Para eso, el propio harness registra el host Python de referencia
+        # dentro de su perfil efímero de Chrome (Chrome busca los manifiestos
+        # junto al user-data-dir de Puppeteer, no en ~/.config): ver
+        # registerReferenceHost() en tests/run-verification.js.
+        run: npm run test:verify:strict
 
       - name: Auditoría del panel
         run: npm run test:audit
@@ -165,6 +229,12 @@ jobs:
       - name: Construir el paquete de Firefox
         run: npm run build:firefox
 
+      - name: Verificar el contenido de los paquetes
+        # packaging.test.js ya se ejecuta dentro de test:unit (y se construye
+        # los zips si faltan); aquí se repite explícito tras los builds de la
+        # CI para que el paso quede visible y falle aquí si algo está mal.
+        run: node --test tests/unit/packaging.test.js
+
       - name: Informe de addons-linter
         # Se valida dist-firefox y no src porque addons-linter comprueba contra
         # Firefox, donde `background.service_worker` no existe (por eso existe
@@ -173,14 +243,15 @@ jobs:
         # siguiente.
         run: npx --yes web-ext lint --source-dir=./dist-firefox 2>&1 | tee lint-report.txt || true
 
-      - name: Congelar la deuda de lint (baseline con dientes)
+      - name: Congelar la deuda de lint (baseline por fichero)
         # No basta con exigir 0 errores: el build arrastra 20 avisos preexistentes
         # (16 `innerHTML` sobre SVG estático propio, 4 `DANGEROUS_EVAL` de código
         # de terceros). Aceptarlos a ciegas deja pasar los nuevos, que es lo
-        # que importa. check-lint-baseline.mjs exige 0 errores Y que la lista de
-        # avisos sea exactamente la del baseline: añadir un `innerHTML` nuevo
-        # rompe la CI, y hacerlo desaparecer obliga a actualizar el baseline a
-        # mano. El script ejecuta el linter por su cuenta.
+        # que importa. check-lint-baseline.mjs exige 0 errores Y que el recuento
+        # POR (fichero, código) sea exactamente el de lint-baseline.json: un
+        # aviso nuevo en un fichero no se puede compensar quitando otro en otro
+        # fichero, y hacerlo desaparecer obliga a actualizar el baseline a mano.
+        # El script ejecuta el linter por su cuenta.
         run: node scripts/check-lint-baseline.mjs
 
       - name: Comprobar que el manifest de Firefox está sincronizado
@@ -209,3 +280,33 @@ jobs:
           path: tests/results/
           retention-days: 7
           if-no-files-found: ignore
+
+  firefox:
+    name: Verificación en Firefox real (Gecko)
+    runs-on: ubuntu-latest
+    needs: quality
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci --ignore-scripts
+
+      - name: Construir el paquete de Firefox
+        run: npm run build:firefox
+
+      - name: Descargar Firefox (tarball oficial)
+        shell: bash
+        run: |
+          curl -fsSL -o firefox.tar.xz "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
+          tar -xJf firefox.tar.xz
+          echo "FIREFOX_EXE=$PWD/firefox/firefox" >> "$GITHUB_ENV"
+
+      - name: Verificación en Gecko real
+        # Instala dist-firefox como add-on temporal vía web-ext y comprueba id,
+        # instalación y errores de JS en ficheros del paquete.
+        run: node tests/firefox/run-gecko.mjs

@@ -80,7 +80,17 @@ for (const file of tracked) {
   } catch {
     continue; // enlace roto, submodule, o lo que sea
   }
-  if (buf.length > MAX_BYTES) continue;
+  if (buf.length > MAX_BYTES) {
+    // Un fichero versionado de más de 4 MB no es texto revisable: es un
+    // binario o un artefacto que no debería estar en git (sea cual sea su
+    // extensión). Antes se saltaba en silencio, así que un `.dat` de 50 MB
+    // pasaba sin que nadie lo viese.
+    problems.push(
+      `${file}: fichero versionado de ${(buf.length / 1024 / 1024).toFixed(1)} MB (> 4 MB). ` +
+        `Los artefactos grandes se publican como release con checksum, no se versionan.`
+    );
+    continue;
+  }
   inspected++;
   const text = buf.toString("utf8");
   for (const marker of PEM_MARKERS) {

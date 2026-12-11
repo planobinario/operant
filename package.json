@@ -2,6 +2,10 @@
   "name": "operant",
   "version": "0.5.0",
   "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "license": "GPL-3.0-or-later",
   "description": "Operant — Extensión multi-navegador con Native Messaging, media scraping, ffmpeg, yt-dlp y base para agentes de navegación.",
   "scripts": {
@@ -10,9 +14,10 @@
     "build": "web-ext build --source-dir=./src --artifacts-dir=./web-ext-artifacts/chromium --overwrite-dest",
     "build:firefox": "node scripts/build-firefox.mjs && web-ext build --source-dir=./dist-firefox --artifacts-dir=./web-ext-artifacts/firefox --overwrite-dest",
     "lint": "node scripts/check-syntax.mjs",
+    "lint:js": "eslint src scripts tests",
     "lint:web-ext": "web-ext lint --source-dir=./src --warnings-as-errors",
     "test:unit": "node --test tests/unit/filename.test.js tests/unit/icons.test.js tests/unit/media-core.test.js tests/unit/hls-fast.test.js tests/unit/extension-id.test.js tests/unit/native-protocol.test.js tests/unit/privacy-claims.test.js tests/unit/packaging.test.js",
-    "test": "npm run lint && npm run test:unit && npm run check:manifest && npm run check:secrets && npm run key:verify && node scripts/check-version.mjs",
+    "test": "npm run lint && npm run test:unit && npm run check:manifest && npm run check:secrets && npm run key:verify && node scripts/check-version.mjs && npm run check:vendor",
     "test:verify": "node tests/run-verification.js",
     "test:verify:public": "node tests/run-verification.js --public",
     "test:verify:strict": "node tests/run-verification.js --strict",
@@ -26,16 +31,13 @@
     "check:secrets": "node scripts/check-no-secrets.mjs",
     "test:contract": "node tests/native/contract.mjs",
     "test:firefox": "node tests/firefox/run-gecko.mjs",
-    "check:manifest": "node scripts/check-manifest.mjs"
+    "check:manifest": "node scripts/check-manifest.mjs",
+    "check:vendor": "node scripts/check-vendor.mjs"
   },
   "devDependencies": {
     "acorn": "8.18.0",
+    "eslint": "^9.39.5",
     "puppeteer-core": "25.4.0",
     "web-ext": "^8.3.0"
-  },
-  "dependencies": {
-    "@ffmpeg/core": "0.12.10",
-    "@ffmpeg/ffmpeg": "0.12.15",
-    "jszip": "3.10.1"
   }
 }

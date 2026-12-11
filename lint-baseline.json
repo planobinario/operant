@@ -1,24 +1,45 @@
 {
   "_commento": [
-    "Baseline de avisos de addons-linter para el build de Firefox.",
-    "Un aviso NUEVO o un recuento que suba hace fallar la CI: el baseline solo congela",
-    "la deuda conocida y revisada, no silencia el linter.",
+    "Baseline POR (fichero, código) de avisos de addons-linter para dist-firefox/.",
+    "Cualquier diferencia con lo observado —subir O bajar— hace fallar el check:",
+    "subir es deuda nueva; bajar obliga a actualizar este fichero a mano fijando",
+    "el nuevo número. Los errores (>0) nunca se aceptan.",
     "",
     "Deuda aceptada y por qué:",
-    "  DANGEROUS_EVAL (4) — vendor/dash.all.min.js y vendor/jszip.min.js.",
-    "    Bibliotecas de terceros minificadas. No se pueden parchear sin dejar de",
-    "    distribuirlas. Sustituirlas es una decisión de producto, no de lint.",
+    "  vendor/dash.all.min.js DANGEROUS_EVAL (3) y vendor/jszip.min.js (1):",
+    "    bibliotecas de terceros minificadas (ver THIRD_PARTY.md / vendor.lock.json).",
+    "    No se parchean sin dejar de ser las librerías distribuidas.",
     "",
-    "  UNSAFE_VAR_ASSIGNMENT (16) — content.js, panel/panel.js, shared/dl-indicator.js.",
-    "    TODAS son `el.innerHTML = iconSvg(...)` o `el.innerHTML = \"\"`.",
-    "    El valor es un SVG estático producido por src/shared/icons.js, y el punto",
-    "    único de interpolación (size) está coaccionado a entero acotado.",
-    "    La invariante la comprueba tests/unit/icons.test.js: gramática SVG",
-    "    estricta, sin atributos on*, sin javascript:, sin referencias externas.",
-    "    Ver ese test antes de tocar este número."
+    "  UNSAFE_VAR_ASSIGNMENT en content.js (1), panel/panel.js (8) y",
+    "  shared/dl-indicator.js (6): TODAS son `el.innerHTML = iconSvg(...)` o",
+    "  `el.innerHTML = \"\"`. El valor es un SVG estático de src/shared/icons.js y",
+    "  la invariante la comprueba tests/unit/icons.test.js (gramática SVG estricta).",
+    "  Un innerHTML nuevo con datos de la página NO entra aquí: es inyección.",
+    "",
+    "  background.js UNSUPPORTED_API (1): chrome.downloads.onDeterminingFilename",
+    "    no existe en Gecko. El registro va envuelto en try/catch (en Firefox la",
+    "    propiedad es undefined y el listener simplemente no se instala); en",
+    "    Chromium es la última línea de saneamiento de nombres en disco."
   ],
-  "vendorDANGEROUS_EVAL": 4,
-  "ownUNSAFE_VAR_ASSIGNMENT": 16,
-  "total": 20,
+  "files": {
+    "content.js": {
+      "UNSAFE_VAR_ASSIGNMENT": 1
+    },
+    "background.js": {
+      "UNSUPPORTED_API": 1
+    },
+    "panel/panel.js": {
+      "UNSAFE_VAR_ASSIGNMENT": 8
+    },
+    "shared/dl-indicator.js": {
+      "UNSAFE_VAR_ASSIGNMENT": 6
+    },
+    "vendor/dash.all.min.js": {
+      "DANGEROUS_EVAL": 3
+    },
+    "vendor/jszip.min.js": {
+      "DANGEROUS_EVAL": 1
+    }
+  },
   "errors": 0
 }

@@ -1,0 +1,23 @@
+# Actualizaciones de dependencias revisadas por humanos, no automáticas:
+# Dependabot abre el PR semanal y la CI decide. Ojo con los bumps de
+# `web-ext`/`acorn` (afectan builds/lint) y de crates (afectan al binario
+# de release: hay que re-verificar el contrato del protocolo).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: cargo
+    directory: /native-host-rs
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

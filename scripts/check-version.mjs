@@ -100,8 +100,24 @@ try {
         `Un artefacto de release se compila en CI y se publica con checksum, no se versiona.`
     );
   }
-} catch {
-  notes.push("no se pudo consultar `git ls-files`: la comprobación de binarios versionados se ha omitido");
+} catch (e) {
+  // Sin `git ls-files` no se puede saber si hay binarios versionados: omitirlo
+  // en silencio dejaba pasar exactamente lo que este check existe para cazar.
+  errors.push(`no se pudo ejecutar \`git ls-files\` (${e.message}): la comprobación de binarios versionados es obligatoria`);
+}
+
+// --- User-Agent del host Python de referencia: mismo sitio, misma versión ---
+//
+// `native-host/operant_host.py` también se identifica ante GitHub con
+// `operant/<versión>`; si se queda atrás, las peticiones de actualización del
+// host Python llevan una versión que no corresponde a nada.
+const pyHost = read("native-host/operant_host.py");
+const pyUa = /GH_UA\s*=\s*"operant\/([^"]+)"/.exec(pyHost)?.[1];
+if (pyUa !== version) {
+  errors.push(
+    `native-host/operant_host.py User-Agent "operant/${pyUa}" != "${version}". ` +
+      `Debe derivarse de package.json como el del host Rust.`
+  );
 }
 
 if (notes.length) {

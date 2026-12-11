@@ -108,11 +108,51 @@ for (const perm of declared) {
   }
 }
 
-// Un permiso usado y no declarado también es un fallo: la extensión fallaría en
-// runtime por el permiso, no al instalar.
-const KNOWN_USED = Object.keys(PERMISSION_API);
-for (const perm of KNOWN_USED) {
-  if (!declared.includes(perm)) continue; // opcional no concedido por defecto: OK
+// Dirección contraria: permiso USADO y no declarado. La extensión fallaría en
+// runtime (la API existe pero sin el permiso devuelve error/undefined), no al
+// instalar. Mapa curado API -> permiso solo para permisos de declaración
+// inequívoca: si el código toca `chrome.cookies.*`, el permiso `cookies` tiene
+// que estar en permissions u optional_permissions.
+//
+// `chrome.tabs` queda FUERA a propósito: el uso básico de la API de pestañas
+// (query/sendMessage/onUpdated sin leer url/title de terceros) NO necesita el
+// permiso `tabs`; declararlo concedería de más (url/título de TODAS las
+// pestañas, también sin host_permissions) y es exactamente el tipo de
+// sobre-declaración que este script existe para evitar. Lo sensible (leer la
+// URL de una pestaña ajena) ya lo cubren host_permissions/<all_urls> y
+// activeTab cuando se concede.
+const API_REQUIRES_PERMISSION = {
+  "chrome.cookies": "cookies",
+  "chrome.history": "history",
+  "chrome.bookmarks": "bookmarks",
+  "chrome.topSites": "topSites",
+  "chrome.management": "management",
+  "chrome.identity": "identity",
+  "chrome.notifications": "notifications",
+  "chrome.alarms": "alarms",
+  "chrome.contextMenus": "contextMenus",
+  "chrome.desktopCapture": "desktopCapture",
+  "chrome.tabCapture": "tabCapture",
+  "chrome.webRequestAuthProvider": "webRequestAuthProvider",
+  "chrome.downloads": "downloads",
+  "chrome.scripting": "scripting",
+};
+
+const usedApiNamespaces = new Set();
+for (const s of sources) {
+  for (const m of s.text.matchAll(/\bchrome\.([a-zA-Z]+)\./g)) {
+    usedApiNamespaces.add(`chrome.${m[1]}`);
+  }
+}
+for (const [api, perm] of Object.entries(API_REQUIRES_PERMISSION)) {
+  if (!usedApiNamespaces.has(api)) continue;
+  if (!declared.includes(perm)) {
+    errors.push(
+      `el código usa ${api}.* pero el permiso "${perm}" no está declarado ` +
+        `(ni en permissions ni en optional_permissions de src/manifest.json). ` +
+        `Sin él la API falla en runtime. Decláralo o deja de usar la API.`
+    );
+  }
 }
 
 // --- 3 y 4: versión mínima real ------------------------------------------------
@@ -145,8 +185,10 @@ const API_MIN_CHROME = {
   "chrome.downloads.download": 33,
   "chrome.downloads.search": 22,
   "chrome.downloads.onChanged": 20,
+  "chrome.downloads.onDeterminingFilename": 73,
   // Red.
   "chrome.webRequest.onBeforeRequest": 12,
+  "chrome.webRequest.onHeadersReceived": 16,
   "chrome.webNavigation.onCommitted": 12,
   "chrome.webNavigation.getAllFrames": 22,
   "chrome.declarativeNetRequest.updateSessionRules": 101,

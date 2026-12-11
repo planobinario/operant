@@ -11,12 +11,13 @@
 // Lo que hace este script en su lugar:
 //   · ejecuta addons-linter y lee el JSON;
 //   · falla si hay CUALQUIER error (nunca se perdona un error);
-//   · falla si aparece un código de aviso que no está en el baseline;
-//   · falla si un código crece por encima de lo registrado.
+//   · compara recuentos POR (fichero, código) contra lint-baseline.json y
+//     falla ante cualquier diferencia: un aviso nuevo sin baseline, uno que
+//     sube, y también uno que baja (hay que fijar el número nuevo a mano).
 //
-// El resultado: el número de avisos solo puede BAJAR. La deuda queda anotada y
-// justificada fichero a fichero en lint-baseline.json, y añadir un innerHTML
-// nuevo obliga a decidir si es seguro.
+// La deuda queda anotada y justificada fichero a fichero, y añadir un
+// innerHTML nuevo obliga a decidir si es seguro en vez de compensarlo
+// quitando otro en otro fichero (lo que el recuento global permitía).
 //
 // Uso:  node scripts/check-lint-baseline.mjs
 // Requiere que exista dist-firefox/ (npm run build:firefox).
@@ -95,41 +96,48 @@ if (errors.length > 0) {
   for (const e of errors.slice(0, 10)) failures.push(`  · [${e.code}] ${e.file}: ${e.message}`);
 }
 
-// Código -> recuento observado
-const observed = new Map();
-for (const w of warnings) observed.set(w.code, (observed.get(w.code) || 0) + 1);
-
-const isVendor = (file) => /vendor\//.test(file || "");
-let ownUnsafe = 0;
-let vendorEval = 0;
+// Recuento POR (fichero, código), no global: el baseline anterior dejaba mover
+// avisos entre ficheros (uno nuevo en content.js se compensaba quitando otro
+// en panel.js). Con la forma por-fichero, CUALQUIER diferencia —suba o baje—
+// obliga a revisar y actualizar lint-baseline.json a mano: subir es deuda
+// nueva; bajar es buena noticia que hay que registrar, no silencio.
+const normFile = (f) => (f || "").replace(/^\.\/dist-firefox\//, "").replace(/^dist-firefox\//, "");
+const observed = new Map(); // "file\0code" -> count
 for (const w of warnings) {
-  if (w.code === "UNSAFE_VAR_ASSIGNMENT" && !isVendor(w.file)) ownUnsafe++;
-  if (w.code === "DANGEROUS_EVAL" && isVendor(w.file)) vendorEval++;
+  const key = `${normFile(w.file)}\0${w.code}`;
+  observed.set(key, (observed.get(key) || 0) + 1);
 }
 
-if (ownUnsafe > baseline.ownUNSAFE_VAR_ASSIGNMENT) {
-  failures.push(
-    `UNSAFE_VAR_ASSIGNMENT en código propio: ${ownUnsafe} > ${baseline.ownUNSAFE_VAR_ASSIGNMENT} del baseline. ` +
-      `Si el nuevo innerHTML recibe datos de la página, es inyección: usa textContent o DOM. ` +
-      `Si es un SVG estático como los existentes, demuestra que lo cubre tests/unit/icons.test.js.`
-  );
-}
-if (vendorEval > baseline.vendorDANGEROUS_EVAL) {
-  failures.push(`DANGEROUS_EVAL en vendor: ${vendorEval} > ${baseline.vendorDANGEROUS_EVAL} del baseline.`);
-}
-
-// Cualquier código de aviso que no sea uno de los dos conocidos es nuevo.
-const known = new Set(["UNSAFE_VAR_ASSIGNMENT", "DANGEROUS_EVAL"]);
-for (const [code, count] of observed) {
-  if (!known.has(code)) {
-    failures.push(`Aviso NUEVO sin baseline: ${code} (${count}). Añádelo a lint-baseline.json con su justificación.`);
+const baselineFiles = baseline.files || {};
+const baselineKeys = new Set();
+for (const [file, codes] of Object.entries(baselineFiles)) {
+  for (const [code, n] of Object.entries(codes)) {
+    const key = `${file}\0${code}`;
+    baselineKeys.add(key);
+    const seen = observed.get(key) || 0;
+    if (seen !== n) {
+      failures.push(
+        `${file} [${code}]: ${seen} aviso(s) observados vs ${n} en baseline. ` +
+          (seen > n
+            ? `Deuda NUEVA: si es un innerHTML con datos de página, es inyección (usa textContent/DOM); si es SVG estático, debe cubrirlo tests/unit/icons.test.js.`
+            : `Ha bajado: actualiza lint-baseline.json a mano para fijar el nuevo número.`)
+      );
+    }
   }
+}
+for (const [key, count] of observed) {
+  if (!baselineKeys.has(key)) {
+    const [file, code] = key.split("\0");
+    failures.push(`Aviso SIN baseline: ${file} [${code}] (${count}). Añádelo a lint-baseline.json con su justificación o elimínalo.`);
+  }
+}
+if (errors.length > (baseline.errors ?? 0)) {
+  failures.push(`errores por encima del baseline (${baseline.errors ?? 0}): ${errors.length}`);
 }
 
 const total = warnings.length;
-if (total > baseline.total) {
-  failures.push(`Total de avisos ${total} > ${baseline.total} del baseline. El baseline solo puede bajar.`);
-}
+const ownUnsafe = warnings.filter((w) => w.code === "UNSAFE_VAR_ASSIGNMENT" && !/vendor\//.test(normFile(w.file))).length;
+const vendorEval = warnings.filter((w) => w.code === "DANGEROUS_EVAL" && /vendor\//.test(normFile(w.file))).length;
 
 console.log(
   `addons-linter: ${errors.length} errores · ${total} avisos ` +
