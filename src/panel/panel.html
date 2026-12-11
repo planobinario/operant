@@ -66,11 +66,13 @@
         </button>
       </div>
 
-      <!-- Compatibilidad DOM: elementos no visuales requeridos por background/tests -->
+      <!-- counterText: espejo no visual del contador (compatibilidad con tests) -->
       <span id="counterText" hidden style="display:none"></span>
-      <span id="connDot" class="dot" hidden style="display:none"></span>
-      <button id="btnYtdl" hidden style="display:none"></button>
-      <button id="btnDl" hidden style="display:none"></button>
+      <!-- yt-dlp directo: visible solo con el companion instalado (lo decide
+           renderNativeChip). Antes era un botón vacío con display:none
+           inline: la lógica de visibilidad existía pero jamás se veía. -->
+      <button id="btnYtdl" class="chip-btn" hidden title="Descargar el primer vídeo/audio visible con yt-dlp">⬇ yt-dlp</button>
+      <button id="btnDl" hidden></button>
     </header>
 
     <!-- Fila 3: pestañas independientes con contador propio -->
@@ -98,9 +100,9 @@
 
     <!-- Barra sutil de estado (reemplaza al footer inferior) -->
     <div id="statusBar" class="status-banner" hidden>
-      <span id="statusText"></span>
+      <span id="statusText" role="status" aria-live="polite"></span>
     </div>
-    <button id="nativeChip" class="chip" hidden style="display:none"></button>
+    <button id="nativeChip" class="chip" hidden></button>
 
     <!-- Popover de opciones y ajustes -->
     <div id="filterPop" class="popover" hidden>
@@ -200,7 +202,7 @@
       </div>
     </div>
 
-    <main id="grid" class="grid"><div id="sentinel"></div></main>
+    <main id="grid" class="grid" tabindex="0" aria-label="Resultados detectados. Flechas para recorrer, Intro para abrir."><div id="sentinel"></div></main>
 
     <div id="empty" class="empty" hidden>
       <p id="emptyTitle">Sin resultados</p>

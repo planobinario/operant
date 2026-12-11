@@ -85,7 +85,6 @@ if (statusText && statusBar) {
     new MutationObserver(syncStatusVisibility).observe(statusText, { childList: true, characterData: true, subtree: true });
   } catch {}
 }
-const connDot = document.getElementById("connDot");
 const nativeChip = document.getElementById("nativeChip");
 const btnAuto = document.getElementById("btnAuto");
 const btnRecord = document.getElementById("btnRecord");
@@ -160,6 +159,7 @@ const vdTitle = document.getElementById("vdTitle");
 const vdMeta = document.getElementById("vdMeta");
 const vdEl = document.getElementById("vdEl");
 const vdErr = document.getElementById("vdErr");
+const vdEmbed = document.getElementById("vdEmbed");
 const vdDownload = document.getElementById("vdDownload");
 const vdOpen = document.getElementById("vdOpen");
 const vdClose = document.getElementById("vdClose");
@@ -288,7 +288,18 @@ function paintSelBtn(btn, selected) {
 // cambio el nombre iba tal cual a chrome.downloads.download y a las
 // entradas del ZIP, donde un "../" es un zip-slip y un nombre reservado de
 // Windows es un dispositivo. Ahora todo pasa por el saneador compartido.
+const itemNameCache = new Map();
 function itemName(item) {
+  const key = `${item.url || ""}|${item.name || item.title || ""}|${item.ext || ""}|${item.w || ""}x${item.h || ""}`;
+  const hit = itemNameCache.get(key);
+  if (hit) return hit;
+  const value = computeItemName(item);
+  if (itemNameCache.size > 5000) itemNameCache.clear();
+  itemNameCache.set(key, value);
+  return value;
+}
+
+function computeItemName(item) {
   if (item.name || item.title) {
     const cleaned = sanitizeFileName(item.name || item.title, { fallback: "" });
     if (cleaned) return ensureExtension(cleaned, item.ext);
@@ -1185,6 +1196,7 @@ function previewErrEl(title, reason) {
 function renderCard(item, index) {
   const card = document.createElement("article");
   card.className = "card";
+  card.tabIndex = -1;
   card.dataset.operantUrl = item.url; // actualización in-place de metadatos
   state.cardEls.set(item.url, card);
   if (state.selected.has(item.url)) card.classList.add("selected");
@@ -1224,6 +1236,11 @@ function renderCard(item, index) {
         // Carga correcta: la URL sale del registro de previews rotos.
         badPreviews.delete(item.url);
         delete item._previewError;
+        // Ratio medido en vivo (masonry/render): sin esto el thumb salta de
+        // tamaño al cargar y la altura de la card es impredecible.
+        if (img.naturalWidth && img.naturalHeight && !item.w) {
+          img.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+        }
       });
       if (item.w && item.h) {
         img.style.aspectRatio = `${item.w} / ${item.h}`;
@@ -1402,6 +1419,7 @@ function lcToolBtn(glyph, label, fn) {
 function renderListCard(item, index) {
   const card = document.createElement("article");
   card.className = "card list-card";
+  card.tabIndex = -1;
   card.dataset.operantUrl = item.url; // actualización in-place de metadatos
   state.cardEls.set(item.url, card);
   if (state.selected.has(item.url)) card.classList.add("selected");
@@ -1429,6 +1447,10 @@ function renderListCard(item, index) {
   const blobUrl = item.url.startsWith("blob:");
 
   if (item.type === "image") {
+    if (item.w && item.h) {
+      stage.classList.add("has-ratio");
+      stage.style.setProperty("--video-ratio", `${item.w} / ${item.h}`);
+    }
     if (blobUrl) {
       stage.appendChild(placeholderEl("IMG", "blob:"));
     } else if (badPreviews.has(item.url)) {
@@ -1457,6 +1479,11 @@ function renderListCard(item, index) {
         const nw = img.naturalWidth;
         const nh = img.naturalHeight;
         if (!nw || !nh) return;
+        // Fijar el ratio REAL en el stage: sin has-ratio, una imagen pequeña
+        // se renderiza a su tamaño intrínseco (1×1 → 1px) en vez de al ancho
+        // del panel. Es el mismo trato que la rama de vídeo ya daba.
+        stage.classList.add("has-ratio");
+        stage.style.setProperty("--video-ratio", `${nw} / ${nh}`);
         if (item.w !== nw || item.h !== nh) {
           item.w = nw;
           item.h = nh;
@@ -1746,8 +1773,15 @@ function setupVideoHover(card, thumb, item) {
           }
         });
       };
-      v.addEventListener("loadeddata", tryPlay);
-      v.addEventListener("canplay", tryPlay);
+      // {once:true} + marca: el <video> está cacheado por item y cada hover
+      // añadía listeners nuevos sin quitar nunca (crecimiento sin cota por
+      // elemento, y play() llamado N veces).
+      if (!v._operantHoverListening) {
+        v._operantHoverListening = true;
+        const onReady = () => { v._operantHoverListening = false; tryPlay(); };
+        v.addEventListener("loadeddata", onReady, { once: true });
+        v.addEventListener("canplay", onReady, { once: true });
+      }
       tryPlay();
     },
     { passive: true }
@@ -2748,6 +2782,7 @@ async function loadViewPrefs() {
     const on = b.dataset.tab === state.tab;
     b.classList.toggle("active", on);
     b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;
   });
 }
 
@@ -2943,7 +2978,7 @@ function monitorDownload(id) {
       if (delta.state.current === "complete") {
         chrome.downloads.search({ id }, (r) => {
           const d = r && r[0];
-          finish({ ok: true, bytes: (d && d.fileSize) || 0 });
+          finish({ ok: true, bytes: (d && d.fileSize) || 0, filename: (d && d.filename) || null });
         });
       } else if (delta.state.current === "interrupted") {
         chrome.downloads.search({ id }, (r) => {
@@ -2957,7 +2992,7 @@ function monitorDownload(id) {
     chrome.downloads.search({ id }, (r) => {
       const d = r && r[0];
       if (!d) return finish({ ok: false, error: "la descarga no se pudo iniciar" });
-      if (d.state === "complete") finish({ ok: true, bytes: d.fileSize || 0 });
+      if (d.state === "complete") finish({ ok: true, bytes: d.fileSize || 0, filename: d.filename || null });
       else if (d.state === "interrupted") finish({ ok: false, error: `descarga interrumpida (${d.error || "desconocido"})` });
     });
   });
@@ -3178,7 +3213,8 @@ async function downloadOne(item, indicator = null) {
   const ok = await dlStart({ url: item.url, filename: itemName(item), dnrUrl: ruleId ? item.url : null, indicator });
   if (ok) {
     statusText.textContent = `En cola: ${itemName(item)}`;
-    recordHistory(item);
+    // El historial se registra al COMPLETAR el job (dlFinish), no al encolar:
+    // antes una descarga fallida quedaba en el historial como si hubiera ido.
   } else {
     try {
       if (/^blob:|^data:/.test(item.url)) {
@@ -3344,7 +3380,7 @@ async function dlRunHlsJob(job) {
     dlBroadcast();
     const mb = (result.bytes / 1048576).toFixed(1);
     const withAudio = await blobHasAudioTrack(result.blob);
-    statusText.textContent = `Descargado por ruta rápida: ${result.segments} segmentos, ${mb} MB${result.encrypted ? " (AES-128 descifrado)" : ""}.` +
+    statusText.textContent = `Descargado por ruta rápida: ${result.segments} segmentos, ${mb} MB${result.encrypted ? " (AES-128 descifrado)" : ""}${result.hasDiscontinuity ? " ATENCIÓN: el stream tiene discontinuidades (varios periodos) — el MP4 concatenado puede reproducirse mal en algunos reproductores; para garantía total usa el companion/yt-dlp." : ""}.` +
       (withAudio ? "" : " ATENCIÓN: sin pista de audio (esta variante separa el audio — usa las calidades con el companion para unirlo).");
     recordHistory(job.item);
     job._resolve?.({ ok: true });
@@ -3440,6 +3476,72 @@ function openManifestQuality(item, parsed) {
 
 // --- Cola de descargas por chunks (vive en el panel: el SW no tiene createObjectURL) ---
 const DL_CHUNK = 4 * 1024 * 1024;
+// Persistencia de chunks en OPFS para trabajos grandes: los bytes viven en
+// disco (almacenamiento local del navegador) y no en RAM, así cerrar el
+// panel no los pierde — al reabrir, la reanudación solo pide los que falten.
+// Por debajo del umbral (ficheros pequeños) se usa RAM, sin tocar OPFS.
+const DL_OPFS_MIN = 8 * 1024 * 1024;
+
+function dlOpfsDirName(persistId) {
+  return `operant-dl-${persistId}`;
+}
+
+async function dlGetOpfsDir(job) {
+  if (job._opfsDirPromise) return job._opfsDirPromise;
+  job._opfsDirPromise = (async () => {
+    try {
+      if (!job.persistId || !navigator.storage?.getDirectory) return null;
+      const root = await navigator.storage.getDirectory();
+      return await root.getDirectoryHandle(dlOpfsDirName(job.persistId), { create: true });
+    } catch {
+      return null;
+    }
+  })();
+  return job._opfsDirPromise;
+}
+
+async function dlOpfsWriteChunk(job, index, buf) {
+  const dir = await dlGetOpfsDir(job);
+  if (!dir) return false;
+  const handle = await dir.getFileHandle(`${index}.part`, { create: true });
+  const writable = await handle.createWritable();
+  try {
+    await writable.write(buf);
+    await writable.close();
+  } catch (e) {
+    try { await writable.abort(); } catch {}
+    throw e;
+  }
+  return true;
+}
+
+async function dlOpfsReadPart(job, index) {
+  const dir = await dlGetOpfsDir(job);
+  if (!dir) return null;
+  try {
+    const handle = await dir.getFileHandle(`${index}.part`);
+    return await handle.getFile();
+  } catch {
+    return null;
+  }
+}
+
+async function dlCleanupJobStorage(job) {
+  if (!job?.persistId || !navigator.storage?.getDirectory) return;
+  try {
+    const root = await navigator.storage.getDirectory();
+    await root.removeEntry(dlOpfsDirName(job.persistId), { recursive: true });
+  } catch {
+    /* ya borrado o sin OPFS */
+  }
+}
+
+// Tamaño de un chunk esté donde esté: RAM, OPFS de esta sesión o restaurado.
+function dlChunkSize(job, i) {
+  if (job.storedChunks && job.storedChunks[i]) return job.storedChunks[i];
+  if (job._restoredStored && job._restoredStored[i]) return job._restoredStored[i];
+  return job.chunks?.[i]?.byteLength || 0;
+}
 const DL_MAX_IN_FLIGHT = 8;
 const dlJobs = new Map();
 let dlNextId = 1;
@@ -3452,11 +3554,38 @@ async function dlStart({ url, filename, dnrUrl = null, indicator = null }) {
     received: 0, total: 0, error: null, dnrUrl, indicator,
     kind: "chunk", ac: new AbortController(), paused: false, failed: false,
     chunks: null, count: 0, nextChunk: 0, item: null, hostsTouched: null,
+    persistId: "j" + Date.now().toString(36) + Math.random().toString(36).slice(2, 9),
+    storedChunks: null, _restoredStored: null,
   };
   dlJobs.set(job.id, job);
   dlBroadcast();
   dlPump();
   return true;
+}
+
+// Cancelar: aborta y cierra el job como error explícito del usuario (no como
+// fallo de red). En HLS la promesa del job se resuelve {ok:false} para que
+// la cadena de fallbacks no encadene otra descarga tras una cancelación.
+function dlCancel(job) {
+  if (!job) return;
+  job.cancelled = true;
+  job.paused = false;
+  try { job.ac?.abort(); } catch {}
+  if (job.kind === "hls") {
+    if (job._resolve) {
+      job._resolve({ ok: false, error: "cancelado por el usuario" });
+      job._resolve = null;
+    }
+    // El catch de dlRunHlsJob fija status/error al propagar el abort.
+  } else {
+    job.status = "error";
+    job.error = "Cancelado por el usuario";
+    job.failed = true;
+    dlCleanupJobStorage(job).catch(() => {});
+    dlClearDnr(job);
+    dlReportIndicator(job, "error");
+    dlBroadcast();
+  }
 }
 
 // Pausa: aborta el fetch en curso; el catch del runner cierra el job como
@@ -3480,11 +3609,13 @@ function dlResume(job) {
   job.failed = false;
   job.error = null;
   job.ac = new AbortController();
-  if (job.kind === "chunk" && job.chunks) {
+  if (job.kind === "chunk" && (job.chunks || job.storedChunks || job._restoredStored)) {
+    job.storedChunks = { ...(job._restoredStored || {}), ...(job.storedChunks || {}) };
     job.received = 0;
     let firstHole = job.count;
     for (let i = 0; i < job.count; i++) {
-      if (job.chunks[i]) job.received += job.chunks[i].byteLength;
+      const sz = dlChunkSize(job, i);
+      if (sz) job.received += sz;
       else if (firstHole === job.count) firstHole = i;
     }
     job.nextChunk = firstHole;
@@ -3502,13 +3633,19 @@ function dlResume(job) {
 
 // Guarda el prefijo contiguo descargado (desde el byte 0 hasta el primer hueco).
 async function dlSavePartial(job) {
-  if (job.kind !== "chunk" || !job.chunks) return;
+  if (job.kind !== "chunk") return;
   let contig = 0;
-  while (contig < job.count && job.chunks[contig]) contig++;
+  while (contig < job.count && dlChunkSize(job, contig) > 0) contig++;
   if (contig === 0) return;
+  const parts = [];
+  for (let i = 0; i < contig; i++) {
+    if (job.chunks?.[i]) parts.push(job.chunks[i]);
+    else parts.push(await dlOpfsReadPart(job, i));
+  }
+  if (parts.some((p) => !p)) return;
   const m = job.name.match(/^(.*?)(\.\w+)?$/);
   const partialName = `${m[1]}.parcial${m[2] || ""}`;
-  const blob = new Blob(job.chunks.slice(0, contig), { type: "application/octet-stream" });
+  const blob = new Blob(parts, { type: "application/octet-stream" });
   await dlDeliver(blob, { ...job, name: partialName });
 }
 
@@ -3527,7 +3664,93 @@ function dlReportIndicator(job, status) {
   else job.indicator.success();
 }
 
+// Registro durable de jobs (solo METADATOS, nunca los bytes): cerrar el
+// panel ya no hace desaparecer la cola en silencio — al reabrir, los jobs en
+// curso aparecen como error/pausa reanudables (los chunks en RAM se perdieron,
+// pero la intención y el destino quedan registrados). Clave documentada en
+// PRIVACY.md §2.
+let dlPersistTimer = null;
+function dlPersistRegistry() {
+  clearTimeout(dlPersistTimer);
+  dlPersistTimer = setTimeout(() => {
+    chrome.storage.local.set({ dlJobsRegistry: dlSummary() }).catch(() => {});
+  }, 400);
+}
+
+async function restoreDlJobs() {
+  try {
+    const data = await chrome.storage.local.get(["dlJobsRegistry"]);
+    const saved = Array.isArray(data.dlJobsRegistry) ? data.dlJobsRegistry : [];
+    let restored = 0;
+    for (const s of saved.slice(0, 50)) {
+      if (!s || typeof s.url !== "string" || s.status === "done") continue;
+      const wasActive = s.status === "queued" || s.status === "downloading" || s.status === "assembling";
+      const job = {
+        id: dlNextId++,
+        url: s.url,
+        name: s.name || "descarga",
+        status: wasActive ? "error" : "paused",
+        received: 0,
+        total: s.total || 0,
+        error: wasActive
+          ? "El panel se cerró durante la descarga. Reanuda: se reinicia desde cero (los bytes en memoria se perdieron)."
+          : s.error || null,
+        dnrUrl: null,
+        indicator: null,
+        kind: s.kind === "hls" ? "hls" : "chunk",
+        ac: new AbortController(),
+        paused: s.status === "paused",
+        failed: wasActive,
+        chunks: null,
+        count: 0,
+        nextChunk: 0,
+        item: null,
+        hostsTouched: new Set(),
+        _resolve: null,
+        _restored: true,
+        persistId: s.persistId || null,
+        storedChunks: null,
+        _restoredStored: null,
+      };
+      dlJobs.set(job.id, job);
+      if (job.kind === "chunk" && job.persistId && navigator.storage?.getDirectory) {
+        try {
+          const root = await navigator.storage.getDirectory();
+          const dir = await root.getDirectoryHandle(dlOpfsDirName(job.persistId));
+          const stored = {};
+          for await (const [name, handle] of dir.entries()) {
+            const mm = name.match(/^(\d+)\.part$/);
+            if (mm && handle.kind === "file") stored[Number(mm[1])] = (await handle.getFile()).size;
+          }
+          if (Object.keys(stored).length) job._restoredStored = stored;
+        } catch {
+          /* sin chunks OPFS de una sesión anterior */
+        }
+      }
+      restored++;
+    }
+    // Barrido de directorios OPFS huérfanos (trabajos ya no registrados):
+    // ni fuga de cuota ni restos eternos tras cancelar/cerrar sin pasar
+    // por los caminos de limpieza.
+    try {
+      const root = await navigator.storage.getDirectory();
+      const keep = new Set([...dlJobs.values()].map((j) => j.persistId).filter(Boolean));
+      for await (const [name] of root.entries()) {
+        if (name.startsWith("operant-dl-") && !keep.has(name.slice("operant-dl-".length))) {
+          await root.removeEntry(name, { recursive: true }).catch(() => {});
+        }
+      }
+    } catch {
+      /* sin OPFS */
+    }
+    if (restored) dlBroadcast();
+  } catch {
+    /* sin registro previo */
+  }
+}
+
 function dlBroadcast() {
+  dlPersistRegistry();
   renderDlJobs();
   const active = [...dlJobs.values()].filter((j) => j.status !== "done" && j.status !== "error" && j.status !== "paused").length;
   btnDl.hidden = dlJobs.size === 0;
@@ -3539,6 +3762,7 @@ function dlSummary() {
     id: j.id, name: j.name, url: j.url, status: j.status, kind: j.kind,
     received: j.received, total: j.total, error: j.error || null,
     live: !!j.live, segmentsLive: j.segmentsLive || 0, startedAt: j.startedAt || 0,
+    persistId: j.persistId || null,
     progress: j.total > 0 ? Math.min(100, Math.round((j.received / j.total) * 100)) : 0,
   }));
 }
@@ -3622,6 +3846,14 @@ async function dlRunJob(job) {
     }
 
     while (job.nextChunk < job.count && !job.failed) {
+      if (job.cancelled) {
+        job.status = "error";
+        job.error = "Cancelado por el usuario";
+        dlClearDnr(job);
+        dlReportIndicator(job, "error");
+        dlBroadcast();
+        return;
+      }
       if (job.paused) {
         job.status = "paused";
         dlBroadcast();
@@ -3631,8 +3863,8 @@ async function dlRunJob(job) {
         await new Promise((r) => setTimeout(r, 150));
         continue;
       }
-      // Reanudación: saltar los chunks ya recibidos.
-      if (job.chunks[job.nextChunk]) {
+      // Reanudación: saltar los chunks ya recibidos (RAM u OPFS).
+      if (dlChunkSize(job, job.nextChunk)) {
         job.nextChunk++;
         continue;
       }
@@ -3640,6 +3872,14 @@ async function dlRunJob(job) {
       // esto, dlInFlight no se respeta y se lanzan TODOS los chunks a la vez
       // (75 chunks × 4MB = 300MB en vuelo -> "Failed to fetch").
       await dlFetchChunk(job);
+    }
+    if (job.cancelled) {
+      job.status = "error";
+      job.error = "Cancelado por el usuario";
+      dlClearDnr(job);
+      dlReportIndicator(job, "error");
+      dlBroadcast();
+      return;
     }
     if (job.paused) {
       job.status = "paused";
@@ -3693,22 +3933,69 @@ async function dlFetchChunk(job) {
   const index = job.nextChunk++;
   const start = index * DL_CHUNK;
   const end = Math.min(job.total - 1, start + DL_CHUNK - 1);
+  const expected = end - start + 1;
   dlInFlight++;
   try {
-    const res = await fetch(job.url, { headers: { Range: `bytes=${start}-${end}` }, cache: "no-store", signal: job.ac.signal });
-    if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
-    const buf = await res.arrayBuffer();
-    job.chunks[index] = buf;
-    job.received += buf.byteLength;
-    // Animar el anillo con el % real (transition 200ms linear en el CSS).
-    if (job.indicator && job.total > 0) {
-      job.indicator.setProgress(job.received / job.total);
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (job.paused || job.ac.signal.aborted) throw Object.assign(new Error("pausado"), { paused: true });
+      try {
+        const res = await fetch(job.url, { headers: { Range: `bytes=${start}-${end}` }, cache: "no-store", signal: job.ac.signal });
+        // Range EXIGIDO: un 200 significa "el servidor ignoró el Range" y su
+        // cuerpo entero se ensamblaría desalineado en este chunk (el bug de
+        // corrupción silenciosa DL-17). Sin 206 no hay chunk válido.
+        if (res.status !== 206) {
+          throw new Error(res.status === 200 ? "HTTP 200: el servidor ignoró el Range (no soporta descargas parciales)" : `HTTP ${res.status}`);
+        }
+        const cr = res.headers.get("content-range");
+        if (cr) {
+          const m = cr.match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+          if (!m || Number(m[1]) !== start || Number(m[2]) !== end) {
+            throw new Error(`Content-Range inesperado (${cr}, esperado bytes ${start}-${end})`);
+          }
+          if (m[3] !== "*" && Number(m[3]) !== job.total) {
+            throw new Error(`Content-Range total (${m[3]}) no coincide con el tamaño declarado (${job.total})`);
+          }
+        }
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength !== expected) {
+          throw new Error(`Chunk ${index} incompleto (${buf.byteLength}/${expected} bytes)`);
+        }
+        if (job.total > DL_OPFS_MIN) {
+          try {
+            if (await dlOpfsWriteChunk(job, index, buf)) {
+              job.storedChunks = job.storedChunks || {};
+              job.storedChunks[index] = buf.byteLength;
+              job.chunks[index] = null; // vive en OPFS, no en RAM
+            } else {
+              job.chunks[index] = buf;
+            }
+          } catch {
+            job.chunks[index] = buf; // sin OPFS/cuota: RAM como respaldo
+          }
+        } else {
+          job.chunks[index] = buf;
+        }
+        job.received += buf.byteLength;
+        if (job.indicator && job.total > 0) {
+          job.indicator.setProgress(job.received / job.total);
+        }
+        dlBroadcast();
+        return;
+      } catch (e) {
+        lastErr = e;
+        if (job.paused || job.ac.signal.aborted) throw e;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 300 * (attempt + 1) + Math.random() * 200));
+      }
     }
-    dlBroadcast();
+    throw lastErr || new Error("chunk fallido");
   } catch (err) {
     // Pausa o fallo: este rango se repite al reanudar.
     job.nextChunk = index;
-    if (!job.paused) {
+    if (job.cancelled) {
+      job.failed = true;
+      job.error = "Cancelado por el usuario";
+    } else if (!job.paused && !job.ac.signal.aborted) {
       job.failed = true;
       job.error = String(err.message || err);
     }
@@ -3717,13 +4004,61 @@ async function dlFetchChunk(job) {
   }
 }
 
+function recordJobHistory(job) {
+  const finalName = job.finalName || job.name || "descarga";
+  const extFromName = (finalName.match(/\.([a-z0-9]+)$/i) || [])[1] || (job.item && job.item.ext) || "";
+  return recordHistory({
+    url: job.url,
+    name: finalName,
+    ext: extFromName,
+    sizeKB: job.total > 0 ? Math.round(job.total / 1024) : (job.item ? job.item.sizeKB : null),
+  });
+}
+
 async function dlFinish(job, chunks) {
   job.status = "assembling";
   dlBroadcast();
   try {
-    const blob = new Blob(chunks, { type: "application/octet-stream" });
+    // Verificación transaccional ANTES de entregar nada: todos los chunks
+    // presentes, cada uno con su longitud exacta, y la suma == total
+    // declarado. Si algo no cuadra se entrega CERO bytes y se declara error
+    // (antes un cuerpo 200 entero o un hueco se entregaban como "done").
+    if (!chunks || chunks.length !== job.count) {
+      throw new Error(`Ensamble incompleto (${chunks ? chunks.length : 0}/${job.count} chunks)`);
+    }
+    let total = 0;
+    const partSizes = [];
+    for (let i = 0; i < job.count; i++) {
+      const sz = dlChunkSize(job, i);
+      if (!sz) throw new Error(`Chunk ${i} ausente en el ensamble`);
+      const expected = i < job.count - 1 ? DL_CHUNK : job.total - i * DL_CHUNK;
+      if (sz !== expected) {
+        throw new Error(`Chunk ${i} con tamaño inesperado (${sz}/${expected} bytes)`);
+      }
+      partSizes.push(sz);
+      total += sz;
+    }
+    if (job.total > 0 && total !== job.total) {
+      throw new Error(`Tamaño ensamblado (${total}) distinto del declarado (${job.total})`);
+    }
+    const parts = [];
+    for (let i = 0; i < job.count; i++) {
+      if (chunks[i]) {
+        parts.push(chunks[i]);
+      } else {
+        const file = await dlOpfsReadPart(job, i);
+        if (!file || file.size !== partSizes[i]) {
+          throw new Error(`Chunk ${i} no recuperable desde el almacenamiento local`);
+        }
+        parts.push(file);
+      }
+    }
+    const blob = new Blob(parts, { type: "application/octet-stream" });
+    if (blob.size !== total) throw new Error("El blob ensamblado no coincide con la suma de chunks");
     await dlDeliver(blob, job);
     job.status = "done";
+    recordJobHistory(job);
+    dlCleanupJobStorage(job).catch(() => {});
   } catch (err) {
     job.status = "error";
     job.error = String(err.message || err);
@@ -3742,9 +4077,19 @@ async function dlFinish(job, chunks) {
 async function dlDeliver(blob, job) {
   const objUrl = URL.createObjectURL(blob);
   try {
-    await chrome.downloads.download({ url: objUrl, filename: job.name, conflictAction: "uniquify" });
+    const downloadId = await chrome.downloads.download({ url: objUrl, filename: job.name, conflictAction: "uniquify" });
+    // Honestidad: "done" solo al completar de verdad, no al iniciar la
+    // descarga. El blob URL se revoca tras el estado terminal (antes un
+    // temporizador de pared de 60 s podía revocar a mitad de escritura).
+    const r = await monitorDownload(downloadId);
+    if (!r.ok) throw new Error(r.error || "descarga interrumpida");
+    if (r.filename) {
+      // El nombre final en disco (Chrome puede haber uniquificado): se
+      // conserva para historial y mensajes.
+      job.finalName = r.filename.split(/[\\/]/).pop();
+    }
   } finally {
-    setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
   }
 }
 
@@ -3753,9 +4098,15 @@ async function dlDeliver(blob, job) {
 async function dlDeliverBlob(blob, name) {
   const objUrl = URL.createObjectURL(blob);
   try {
-    await chrome.downloads.download({ url: objUrl, filename: /\.\w+$/.test(name) ? name : `${name}.mp4`, conflictAction: "uniquify" });
+    // El nombre venía sin sanear por este sink legacy: mismo saneador que
+    // todas las demás rutas de descarga.
+    const safe = sanitizeFileName(name || "descarga", { fallback: "descarga" });
+    const filename = /\.\w+$/.test(safe) ? safe : `${safe}.mp4`;
+    const downloadId = await chrome.downloads.download({ url: objUrl, filename, conflictAction: "uniquify" });
+    const r = await monitorDownload(downloadId);
+    if (!r.ok) throw new Error(r.error || "descarga interrumpida");
   } finally {
-    setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
   }
 }
 
@@ -4133,6 +4484,19 @@ function renderDlJobs() {
         actions.appendChild(dlRowBtn("Guardar parcial", () => dlSavePartial(job).catch(() => {})));
       }
     }
+    if ((j.status === "downloading" || j.status === "queued") && !j.live) {
+      actions.appendChild(dlRowBtn("Cancelar", () => { dlCancel(job); refreshDlDialog(); }));
+    }
+    if (j.status === "done" || j.status === "error") {
+      actions.appendChild(dlRowBtn("Quitar", () => {
+        if (job) {
+          dlJobs.delete(job.id);
+          dlCleanupJobStorage(job).catch(() => {});
+        }
+        dlBroadcast();
+        refreshDlDialog();
+      }));
+    }
     if (j.status === "error" && j.url) {
       actions.appendChild(dlRowBtn("Reintentar", () => {
         // Con estado de chunks reanuda por rangos; si no, rearranca.
@@ -4190,7 +4554,6 @@ async function requestState() {
     setItems(res.items);
     await applyPersistedSelection();
     state.reachable = !!res.reachable;
-    if (connDot) connDot.classList.toggle("ok", !!res.reachable);
     statusText.textContent = res.reachable
       ? `${state.items.length} medios detectados`
       : "";
@@ -4214,6 +4577,13 @@ async function requestState() {
 
 function populateExtOptions() {
   const exts = new Set(state.items.map((it) => it.ext).filter(Boolean));
+  const doms = new Set(state.items.map((it) => it.domain).filter(Boolean));
+  // Reconstruir el <select> y el datalist en cada broadcast era trabajo en
+  // vano cuando el conjunto no cambia (la firma lo evita; el valor elegido
+  // se conserva porque no tocamos los nodos si la firma coincide).
+  const sig = [...exts].sort().join(",") + "|" + [...doms].sort().join(",");
+  if (sig === populateExtOptions._sig) return;
+  populateExtOptions._sig = sig;
   fExt.textContent = "";
   const all = document.createElement("option");
   all.value = "";
@@ -4229,7 +4599,6 @@ function populateExtOptions() {
   if (fExt.value && !exts.has(fExt.value)) viewPrefs.fExt = "";
 
   // Datalist de dominios conocidos para el filtro de dominio.
-  const doms = new Set(state.items.map((it) => it.domain).filter(Boolean));
   domainList.textContent = "";
   for (const d of doms) {
     const opt = document.createElement("option");
@@ -4253,7 +4622,11 @@ async function refreshNativeStatus() {
 function renderNativeChip() {
   if (!state.native.installed) {
     nativeChip.hidden = false;
-    nativeChip.innerHTML = `<span class="chip-status-dot off"></span>Companion: inactivo`;
+    // textContent, nunca innerHTML con datos del host (yt.version es texto de
+    // un binario externo: dentro de un innerHTML sería script en el panel).
+    const dotOff = document.createElement("span");
+    dotOff.className = "chip-status-dot off";
+    nativeChip.replaceChildren(dotOff, document.createTextNode("Companion: inactivo"));
     nativeChip.classList.add("off");
     return;
   }
@@ -4263,7 +4636,12 @@ function renderNativeChip() {
   const ff = toolInfo("ffmpeg");
   const ytOk = yt.status === "installed" || yt.legacy;
   const ffOk = ff.status === "installed" || ff.legacy;
-  nativeChip.innerHTML = `<span class="chip-status-dot on"></span>yt-dlp ${ytOk ? (yt.version || "✓") : "no"} · ffmpeg ${ffOk ? "✓" : "no"}`;
+  const dotOn = document.createElement("span");
+  dotOn.className = "chip-status-dot on";
+  nativeChip.replaceChildren(
+    dotOn,
+    document.createTextNode(`yt-dlp ${ytOk ? (yt.version || "✓") : "no"} · ffmpeg ${ffOk ? "✓" : "no"}`)
+  );
   // Coherencia con ytOk: un yt-dlp "legacy" (del sistema) SÍ funciona — el
   // botón no debe quedar oculto como con status !== "installed" a secas.
   btnYtdl.hidden = !(ytOk);
@@ -4590,12 +4968,65 @@ for (const el of [search, fMinSize, fExt, fDomain]) {
   });
 }
 
+{
+  const tabListEl = document.querySelector('[role="tablist"]');
+  if (tabListEl) {
+    document.querySelectorAll(".tab").forEach((b) => {
+      b.tabIndex = b.classList.contains("active") ? 0 : -1;
+    });
+    tabListEl.addEventListener("keydown", (ev) => {
+      const tabs = [...tabListEl.querySelectorAll(".tab")];
+      const i = tabs.indexOf(document.activeElement);
+      if (i < 0) return;
+      let n = null;
+      if (ev.key === "ArrowRight") n = tabs[(i + 1) % tabs.length];
+      else if (ev.key === "ArrowLeft") n = tabs[(i - 1 + tabs.length) % tabs.length];
+      else if (ev.key === "Home") n = tabs[0];
+      else if (ev.key === "End") n = tabs[tabs.length - 1];
+      if (!n) return;
+      ev.preventDefault();
+      n.focus();
+      n.click();
+    });
+  }
+  grid.addEventListener("keydown", (ev) => {
+    const cards = [...grid.querySelectorAll(".card:not(.skeleton)")];
+    if (!cards.length) return;
+    const card = ev.target.closest?.(".card");
+    if (!card) {
+      if (ev.key === "ArrowDown" || ev.key === "ArrowRight") {
+        ev.preventDefault();
+        cards[0].focus();
+      }
+      return;
+    }
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      card.click();
+      return;
+    }
+    const i = cards.indexOf(card);
+    if (i < 0) return;
+    let n = null;
+    if (ev.key === "ArrowRight" || ev.key === "ArrowDown") n = cards[i + 1] || cards[0];
+    else if (ev.key === "ArrowLeft" || ev.key === "ArrowUp") n = cards[i - 1] || cards[cards.length - 1];
+    else if (ev.key === "Home") n = cards[0];
+    else if (ev.key === "End") n = cards[cards.length - 1];
+    if (n) {
+      ev.preventDefault();
+      n.focus();
+    }
+  });
+}
+
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".tab").forEach((b) => {
       b.classList.remove("active");
       b.setAttribute("aria-selected", "false");
+      b.tabIndex = -1;
     });
+    btn.tabIndex = 0;
     btn.classList.add("active");
     btn.setAttribute("aria-selected", "true");
     state.tab = btn.dataset.tab;
@@ -4619,15 +5050,38 @@ async function requestMissingSizes() {
       15000
     );
     if (res && Array.isArray(res.items)) {
-      // Reemplaza solo si efectivamente hay tamaños nuevos (evita re-render inútil).
-      const hasNew = res.items.some((i) => i.sizeKB !== null);
-      if (hasNew) {
-        setItems(res.items);
-        applyPersistedSelection().then(applyStateUpdate);
+      // Fusión por URL, NUNCA reemplazo de la lista: la respuesta del SW es
+      // una foto anterior de su estado y puede no contener items que el
+      // panel ya conoce (o contener un subconjunto tras enriquecer solo
+      // una tanda). Reemplazar descartaba items en silencio —medido en la
+      // auditoría: 26 items inyectados quedaban en 8 tras esta respuesta—.
+      const byUrl = new Map(res.items.map((i) => [i.url, i]));
+      let changed = false;
+      for (const it of state.items) {
+        const r = byUrl.get(it.url);
+        if (!r) continue;
+        // Nunca degradar un tamaño CONOCIDO: si el SW no pudo enriquecer
+        // (sizeKB=0/desconocido) y el panel ya tenía el tamaño real del
+        // escaneo, gana el conocido. (Medido: iconos de 2-7KB quedaban en
+        // "desconocido" y el filtro <10KB dejaba de ocultarlos.)
+        const knownHere = it.sizeKB !== null && it.sizeKB !== undefined && it.sizeKB > 0 && !it.sizeUnknown;
+        if (!knownHere && r.sizeKB !== null && r.sizeKB !== undefined && r.sizeKB !== it.sizeKB) {
+          it.sizeKB = r.sizeKB;
+          changed = true;
+        }
+        if (!knownHere && r.sizeBytes && r.sizeBytes !== it.sizeBytes) {
+          it.sizeBytes = r.sizeBytes;
+          changed = true;
+        }
+        if (!knownHere && r.sizeUnknown !== undefined && r.sizeUnknown !== it.sizeUnknown) {
+          it.sizeUnknown = r.sizeUnknown;
+          changed = true;
+        }
       }
+      if (changed) applyPersistedSelection().then(applyStateUpdate);
       // Si quedan nulls y aún no hemos reintentado mucho, volver a pedir:
       // algunos tardan (GET pesado) o entraron tarde.
-      const stillNull = res.items.filter((i) => i.sizeKB === null && !i.sizeUnknown).length;
+      const stillNull = state.items.filter((i) => i.sizeKB === null && !i.sizeUnknown).length;
       if (stillNull > 0 && sizeReqRetries < 3) {
         sizeReqRetries++;
         setTimeout(() => {
@@ -4682,6 +5136,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     (async () => {
       try {
         const data = msg.data;
+        // Cota previa a la conversión (este sink legacy convierte en el panel).
+        if ((Array.isArray(data) && data.length > 128 * 1024 * 1024) || (typeof data === "string" && data.length > 175 * 1024 * 1024)) {
+          throw new Error("El blob supera el límite de entrega (128 MB)");
+        }
         const mime = msg.mime || "application/octet-stream";
         let bytes;
         if (data instanceof ArrayBuffer) {
@@ -4714,6 +5172,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === "state-updated" && msg.tabId === state.tabId) {
     loading = false; // datos reales: los skeletons nunca se quedan colgados
+    // Aislamiento del seam de tests: si setState inyectó un estado (solo con
+    // ?operant-debug + pin), los broadcasts del SW no lo pisan a mitad de un
+    // check — era la causa de la intermitencia del filtro <10KB en la
+    // auditoría (el SW reponía los items reales de la pestaña).
+    if (window.__operant?.pin && state._testInjected) return;
     setItems(msg.items || []);
     // Render ATÓMICO y debounced: si la lista visible no cambió, cero DOM;
     // si solo se añadieron items, append incremental; nunca un reset ciego.
@@ -5005,12 +5468,18 @@ if (btnReconnectHost) {
     const min = Number(data.overlayMinSize);
     overlayMinSizeInput.value = String(Number.isFinite(min) && min >= 0 ? min : 0);
   }
+  await restoreDlJobs();
   await retargetTab();
   refreshNativeStatus();
 })();
 
 // --- Hooks de pruebas (auditoría headless) ---
-window.__operant = {
+// Solo con ?operant-debug en la URL del panel: en uso normal el panel no
+// expone una superficie de control a cualquier script con acceso al contexto.
+const OPERANT_DEBUG_HOOKS = (() => {
+  try { return new URLSearchParams(location.search).has("operant-debug"); } catch { return false; }
+})();
+if (OPERANT_DEBUG_HOOKS) window.__operant = {
   pin: false,
   retargetTab,
   startDl: dlStart,
@@ -5038,6 +5507,7 @@ window.__operant = {
     };
   },
   setState(items, opts = {}) {
+    state._testInjected = true;
     state.items = Array.isArray(items) ? items : [];
     loading = false;
     if (opts.resetFilters) {

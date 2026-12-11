@@ -20,7 +20,8 @@
   --border-strong: #474038;
   --text: #ece8e2;
   --text-muted: #a49c92;
-  --text-dim: #726a5e;
+  --text-dim: #93897c;
+  --muted-2: #93897c;
 
   /* Signal Red (la luz de grabación de la marca) */
   --accent: #f2554d;
@@ -60,7 +61,8 @@
   --border-strong: #cfc9bf;
   --text: #1c1917;
   --text-muted: #5d574f;
-  --text-dim: #726a5e;
+  --text-dim: #6f675c;
+  --muted-2: #6f675c;
 
   /* Signal Red light */
   --accent: #cc2929;
@@ -69,7 +71,7 @@
   --accent-soft: rgba(204, 41, 41, 0.08);
 
   --danger: #c6413a;
-  --ok: #2f855a;
+  --ok: #27734e;
   --ok-soft: rgba(47, 133, 90, 0.1);
   --scrim: rgba(247, 245, 242, 0.88);
   --scrim-strong: rgba(247, 245, 242, 0.96);
@@ -109,6 +111,28 @@ html.theme-switching *::after {
 
 [hidden] {
   display: none !important;
+}
+
+/* Foco visible al navegar el grid con flechas (foco programático: no
+   siempre casa :focus-visible, y sin anillo la navegación es a ciegas). */
+.card:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+#grid:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Foco visible al navegar el grid con flechas (foco programático: no
+   siempre casa :focus-visible, y sin anillo la navegación es a ciegas). */
+.card:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+#grid:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 html,
@@ -336,8 +360,8 @@ button {
 
 /* --- Iconos / botones --- */
 .icon-btn {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -390,6 +414,16 @@ button {
   .icon-btn.recording,
   .icon-btn.recording svg {
     animation: none;
+  }
+  /* Mismo criterio en todo el panel: sin animaciones ni transiciones
+     decorativas para quien pide movimiento reducido al sistema. */
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -957,6 +991,15 @@ input[type="text"]:focus {
   border-radius: 0;
 }
 
+/* Con ratio conocido, la imagen llena el stage (cuadrado si es 1:1):
+   sin esto se renderiza a su tamaño intrínseco y una foto 1×1 mide 1px. */
+.lc-stage.has-ratio > img {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: contain;
+}
+
 .lc-stage > video {
   position: absolute;
   inset: 0;
@@ -999,8 +1042,8 @@ input[type="text"]:focus {
 }
 
 .lc-toolbar .icon-btn {
-  width: 26px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   font-size: 12px;
   background: var(--scrim-strong);
   border-color: rgba(255, 255, 255, 0.3);
