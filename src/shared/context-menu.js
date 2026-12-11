@@ -13,21 +13,32 @@
   const MENU_PANEL = "operant-open-panel";
   const MENU_SCREENREC = "operant-screenrec";
 
+  // Títulos localizados (chrome.i18n en el SW/panel; en Node/tests, el
+  // fallback en español, que es el default_locale del manifest).
+  function menuTitle(key, fallback) {
+    try {
+      const msg = global.chrome?.i18n?.getMessage?.(key);
+      return msg || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
   function buildMenuSpecs() {
     return [
       {
         id: MENU_DOWNLOAD,
-        title: "Descargar con Operant",
+        title: menuTitle("menu_download", "Descargar con Operant"),
         contexts: ["image", "video", "audio", "link"],
       },
       {
         id: MENU_PANEL,
-        title: "Abrir panel de Operant",
+        title: menuTitle("menu_panel", "Abrir panel de Operant"),
         contexts: ["page", "image", "video", "audio", "link"],
       },
       {
         id: MENU_SCREENREC,
-        title: "Grabar pantalla de la pestaña con Operant",
+        title: menuTitle("menu_screenrec", "Grabar pantalla de la pestaña con Operant"),
         contexts: ["page", "video"],
       },
     ];

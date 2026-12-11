@@ -1,0 +1,26 @@
+{
+  "app_name": {
+    "message": "Operant — Media Engine & Browser Agent",
+    "description": "Extension name in stores and chrome://extensions."
+  },
+  "app_description": {
+    "message": "Advanced side panel to inspect, extract and process media with ffmpeg, yt-dlp and Native Messaging.",
+    "description": "Short description on store listings."
+  },
+  "action_title": {
+    "message": "Operant — Open side panel",
+    "description": "Toolbar button tooltip."
+  },
+  "menu_download": {
+    "message": "Download with Operant",
+    "description": "Context menu entry to download the media/link under the cursor."
+  },
+  "menu_panel": {
+    "message": "Open Operant panel",
+    "description": "Context menu entry that opens the side panel."
+  },
+  "menu_screenrec": {
+    "message": "Record this tab's screen with Operant",
+    "description": "Context menu entry that opens the panel and starts screen recording."
+  }
+}
