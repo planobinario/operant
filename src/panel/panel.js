@@ -3354,11 +3354,43 @@ async function dlRunHlsJob(job) {
       return true; // no determinar: no avisar en falso
     }
   };
+  // Destino OPFS en streaming: el motor escribe los segmentos en orden a un
+  // fichero temporal según llegan (RAM acotada por la ventana de
+  // concurrencia, no por el tamaño). Sin OPFS, Blob en memoria como siempre.
+  let hlsTmpHandle = null;
+  let hlsWritable = null;
+  let hlsTmpName = null;
+  const streamSink = await (async () => {
+    try {
+      if (!navigator.storage?.getDirectory) return null;
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle("operant-hls", { create: true });
+      hlsTmpName = `job-${job.id}-${Date.now()}.tmp`;
+      hlsTmpHandle = await dir.getFileHandle(hlsTmpName, { create: true });
+      hlsWritable = await hlsTmpHandle.createWritable();
+      return { write: async (part) => { await hlsWritable.write(part); } };
+    } catch {
+      return null;
+    }
+  })();
+  const cleanupHlsTmp = async () => {
+    try { if (hlsWritable) await hlsWritable.abort(); } catch {}
+    hlsWritable = null;
+    if (hlsTmpHandle && hlsTmpName) {
+      try {
+        const root = await navigator.storage.getDirectory();
+        const dir = await root.getDirectoryHandle("operant-hls");
+        await dir.removeEntry(hlsTmpName);
+      } catch {}
+      hlsTmpHandle = null;
+    }
+  };
   try {
     const result = await HLSFast.downloadHls({
       url: job.url,
       concurrency: 6,
       signal: job.ac.signal,
+      streamSink,
       requireAudio: true, // variante muda (audio separado) → error honesto
       beforeFetch: async (segUrl) => {
         try {
@@ -3392,18 +3424,26 @@ async function dlRunHlsJob(job) {
     dlBroadcast();
     const ext = result.kind === "ts" ? ".ts" : ".mp4";
     const name = /\.\w+$/.test(job.name) ? job.name.replace(/\.\w+$/, ext) : job.name + ext;
-    await dlDeliver(result.blob, { ...job, name });
+    let deliverBlob = result.blob;
+    if (result.streamed && hlsWritable && hlsTmpHandle) {
+      await hlsWritable.close();
+      hlsWritable = null;
+      deliverBlob = await hlsTmpHandle.getFile();
+    }
+    await dlDeliver(deliverBlob, { ...job, name });
+    await cleanupHlsTmp();
     job.status = "done";
     dlReportIndicator(job, "done");
     dlBroadcast();
     const mb = (result.bytes / 1048576).toFixed(1);
-    const withAudio = await blobHasAudioTrack(result.blob);
+    const withAudio = result.blob ? await blobHasAudioTrack(result.blob) : result.hasAudio !== false;
     statusText.textContent = `Descargado por ruta rápida: ${result.segments} segmentos, ${mb} MB${result.encrypted ? " (AES-128 descifrado)" : ""}${result.hasDiscontinuity ? " ATENCIÓN: el stream tiene discontinuidades (varios periodos) — el MP4 concatenado puede reproducirse mal en algunos reproductores; para garantía total usa el companion/yt-dlp." : ""}.` +
       (withAudio ? "" : " ATENCIÓN: sin pista de audio (esta variante separa el audio — usa las calidades con el companion para unirlo).");
     recordHistory(job.item);
     job._resolve?.({ ok: true });
     job._resolve = null;
   } catch (e) {
+    await cleanupHlsTmp();
     if (job.paused && !job.live) {
       // Sin limpiar las reglas DNR por host: la reanudación las reutiliza.
       job.status = "paused";

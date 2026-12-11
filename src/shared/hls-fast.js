@@ -551,6 +551,12 @@
       maxBytes = 2 * 1024 * 1024 * 1024,
       allowLive = true,
       requireAudio = false,
+      // Sink de streaming (solo VOD): si viene, los segmentos se entregan EN
+      // ORDEN por write(part) según completan contiguamente y se liberan de
+      // RAM; el resultado trae streamed:true y blob:null (el destino —p.ej.
+      // un fichero OPFS— es responsabilidad del llamador). Sin sink, el
+      // comportamiento histórico: todo el Blob en memoria.
+      streamSink = null,
     } = opts || {};
 
     const doFetch = async (u, o = {}) => {
@@ -633,6 +639,38 @@
     let bytes = 0;
     let firstBytes = null; // para detectar el contenedor por magic bytes
 
+    // --- Flush ordenado al sink (modo streaming) ---
+    // Los workers completan fuera de orden; el sink recibe los bytes en
+    // orden de reproducción en cuanto hay un prefijo contiguo listo, y cada
+    // buffer se libera tras escribirse: la RAM queda acotada por la ventana
+    // de desorden (concurrencia), no por el tamaño del stream.
+    let flushCursor = 0;
+    let flushKind = null;
+    let lastInitFlushed = null;
+    let flushChain = Promise.resolve();
+    let sinkError = null;
+    const flushReady = async () => {
+      if (sinkError) return;
+      while (flushCursor < total && buffers[flushCursor] !== undefined) {
+        if (flushKind === null) flushKind = sniffContainer(media.map, firstBytes);
+        const i = flushCursor;
+        try {
+          const init = inits[i];
+          if (flushKind === "fmp4" && init && init !== lastInitFlushed) {
+            await streamSink.write(init);
+            lastInitFlushed = init;
+          }
+          await streamSink.write(buffers[i]);
+        } catch (e) {
+          sinkError = e;
+          return;
+        }
+        buffers[i] = null;
+        inits[i] = null;
+        flushCursor++;
+      }
+    };
+
     const runSegment = async (seg, index) => {
       const { media: buf, init } = await processSegment(seg, fetchResource, doFetch, mapBuffers);
       buffers[index] = buf;
@@ -654,6 +692,9 @@
         } catch {
           /* el callback de progreso no debe tumbar la descarga */
         }
+      }
+      if (streamSink) {
+        flushChain = flushChain.then(flushReady);
       }
     };
 
@@ -677,6 +718,31 @@
     await Promise.all(Array.from({ length: Math.min(concurrency, total) }, worker));
     if (fatal) throw fatal;
     throwIfAborted();
+
+    if (streamSink) {
+      await flushChain;
+      if (sinkError) throw sinkError;
+      if (fatal) throw fatal;
+      // Si algo falló a mitad, flushChain conserva el error; y si el cursor
+      // no llegó al final sin error registrado, es un hueco (no entregar un
+      // fichero incompleto como válido).
+      if (flushCursor < total) {
+        throw new Error(`Streaming incompleto (${flushCursor}/${total} segmentos escritos al destino)`);
+      }
+      return {
+        blob: null,
+        streamed: true,
+        kind: flushKind || sniffContainer(media.map, firstBytes),
+        segments: total,
+        bytes,
+        durationSec: media.durationSec,
+        encrypted: media.encrypted,
+        live: media.live,
+        variant,
+        hasAudio,
+        hasDiscontinuity: !!media.hasDiscontinuity,
+      };
+    }
 
     const kind = sniffContainer(media.map, firstBytes);
 

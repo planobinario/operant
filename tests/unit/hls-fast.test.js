@@ -524,3 +524,107 @@ describe("downloadHls — de extremo a extremo", () => {
     assert.equal(c.segments[0].byterange.offset, 0, "tras limpiar, una descarga nueva empieza en 0");
   });
 });
+// --- Modo streaming (streamSink): orden de reproducción pese a descargas
+// desordenadas y liberación de buffers por prefijo contiguo ---
+describe("downloadHls con streamSink", () => {
+  const text = (s) => new TextEncoder().encode(s);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  test("escribe en orden aunque el segmento 1 termine antes que el 0", async () => {
+    HLSFast.clearKeyCache();
+    const PLAYLIST = [
+      "#EXTM3U", "#EXT-X-TARGETDURATION:4",
+      "#EXTINF:4,", "seg0.ts",
+      "#EXTINF:4,", "seg1.ts",
+      "#EXTINF:4,", "seg2.ts",
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    const { fetchImpl } = makeNet({
+      "https://cdn.tld/hls/v.m3u8": PLAYLIST,
+      "https://cdn.tld/hls/seg0.ts": async () => { await sleep(60); return text("SEG0"); },
+      "https://cdn.tld/hls/seg1.ts": text("SEG1"),
+      "https://cdn.tld/hls/seg2.ts": text("SEG2"),
+    });
+    const parts = [];
+    const r = await HLSFast.downloadHls({
+      url: "https://cdn.tld/hls/v.m3u8",
+      fetchImpl,
+      concurrency: 3,
+      streamSink: { write: async (p) => { parts.push(new Uint8Array(p)); } },
+    });
+    assert.equal(r.streamed, true);
+    assert.equal(r.blob, null, "en modo streaming no se construye el Blob en RAM");
+    assert.equal(new TextDecoder().decode(Buffer.concat(parts.map((p) => Buffer.from(p)))), "SEG0SEG1SEG2");
+  });
+
+  test("fMP4 multi-periodo: init en su posición también por sink", async () => {
+    HLSFast.clearKeyCache();
+    const PLAYLIST = [
+      "#EXTM3U", "#EXT-X-TARGETDURATION:4",
+      '#EXT-X-MAP:URI="init0.mp4"',
+      "#EXTINF:4,", "seg0.m4s",
+      "#EXT-X-DISCONTINUITY",
+      '#EXT-X-MAP:URI="init1.mp4"',
+      "#EXTINF:4,", "seg1.m4s",
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    const { fetchImpl } = makeNet({
+      "https://cdn.tld/hls/v.m3u8": PLAYLIST,
+      "https://cdn.tld/hls/init0.mp4": text("INIT0;"),
+      "https://cdn.tld/hls/seg0.m4s": text("SEG0;"),
+      "https://cdn.tld/hls/init1.mp4": text("INIT1;"),
+      "https://cdn.tld/hls/seg1.m4s": text("SEG1;"),
+    });
+    const parts = [];
+    const r = await HLSFast.downloadHls({
+      url: "https://cdn.tld/hls/v.m3u8",
+      fetchImpl,
+      concurrency: 2,
+      streamSink: { write: async (p) => { parts.push(new Uint8Array(p)); } },
+    });
+    assert.equal(r.kind, "fmp4");
+    assert.equal(new TextDecoder().decode(Buffer.concat(parts.map((p) => Buffer.from(p)))), "INIT0;SEG0;INIT1;SEG1;");
+  });
+
+  test("un fallo del destino aborta la descarga con ese error", async () => {
+    HLSFast.clearKeyCache();
+    const PLAYLIST = [
+      "#EXTM3U", "#EXT-X-TARGETDURATION:4",
+      "#EXTINF:4,", "seg0.ts",
+      "#EXTINF:4,", "seg1.ts",
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    const { fetchImpl } = makeNet({
+      "https://cdn.tld/hls/v.m3u8": PLAYLIST,
+      "https://cdn.tld/hls/seg0.ts": text("SEG0"),
+      "https://cdn.tld/hls/seg1.ts": text("SEG1"),
+    });
+    let writes = 0;
+    await assert.rejects(
+      HLSFast.downloadHls({
+        url: "https://cdn.tld/hls/v.m3u8",
+        fetchImpl,
+        concurrency: 1,
+        streamSink: {
+          write: async () => {
+            writes++;
+            if (writes === 2) throw new Error("disco lleno (simulado)");
+          },
+        },
+      }),
+      /disco lleno/
+    );
+  });
+
+  test("sink vacío (null) conserva el modo Blob histórico", async () => {
+    HLSFast.clearKeyCache();
+    const PLAYLIST = ["#EXTM3U", "#EXT-X-TARGETDURATION:4", "#EXTINF:4,", "seg0.ts", "#EXT-X-ENDLIST"].join("\n");
+    const { fetchImpl } = makeNet({
+      "https://cdn.tld/hls/v.m3u8": PLAYLIST,
+      "https://cdn.tld/hls/seg0.ts": text("SEG0"),
+    });
+    const r = await HLSFast.downloadHls({ url: "https://cdn.tld/hls/v.m3u8", fetchImpl, streamSink: null });
+    assert.equal(r.streamed, undefined);
+    assert.equal(new TextDecoder().decode(await bytesOf(r.blob)), "SEG0");
+  });
+});
