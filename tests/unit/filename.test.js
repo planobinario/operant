@@ -369,3 +369,41 @@ describe("splitExt — la extensión es el último punto no inicial", () => {
     assert.deepEqual(splitExt("archivo."), ["archivo", "."]);
   });
 });
+
+// --- expandNamePattern (patrón de nombre con tokens, extraído del panel) ---
+describe("expandNamePattern", () => {
+  test("sustituye tokens y garantiza la extensión", async () => {
+    const { expandNamePattern } = await import("../../src/shared/filename.js");
+    assert.equal(
+      expandNamePattern("{name} - {n}", { name: "foto", ext: "jpg", n: "01" }, "foto.jpg"),
+      "foto - 01.jpg"
+    );
+    assert.equal(
+      expandNamePattern("{domain}_{w}x{h}", { domain: "cdn.example.com", w: "800", h: "600", ext: "png" }, "x.png"),
+      "cdn.example.com_800x600.png"
+    );
+  });
+
+  test("patrón vacío devuelve el fallback intacto", async () => {
+    const { expandNamePattern } = await import("../../src/shared/filename.js");
+    assert.equal(expandNamePattern("", { name: "x" }, "auto.jpg"), "auto.jpg");
+    assert.equal(expandNamePattern("   ", { name: "x" }, "auto.jpg"), "auto.jpg");
+  });
+
+  test("tokens desconocidos se eliminan y no quedan huecos dobles", async () => {
+    const { expandNamePattern } = await import("../../src/shared/filename.js");
+    assert.equal(expandNamePattern("{name}{nope} fin", { name: "foto", ext: "jpg" }, "foto.jpg"), "foto fin.jpg");
+  });
+
+  test("traversal en el patrón no produce separadores", async () => {
+    const { expandNamePattern } = await import("../../src/shared/filename.js");
+    const out = expandNamePattern("{name}/../evil", { name: "foto", ext: "jpg" }, "foto.jpg");
+    assert.ok(!out.includes("/") && !out.includes("\\"), `salida con separador: ${out}`);
+    assert.ok(out.endsWith(".jpg"));
+  });
+
+  test("sin token ext no la inventa si el nombre ya trae una", async () => {
+    const { expandNamePattern } = await import("../../src/shared/filename.js");
+    assert.equal(expandNamePattern("{name}.webp", { name: "foto" }, "foto.jpg"), "foto.webp");
+  });
+});

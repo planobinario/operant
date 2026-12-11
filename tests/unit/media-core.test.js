@@ -692,3 +692,32 @@ describe("classify.js (content) sincronizado con media-core", () => {
     }
   });
 });
+
+// --- validateRangeChunk (validación pura de respuestas Range) ---
+describe("validateRangeChunk", () => {
+  const base = { status: 206, contentRange: "bytes 10-19/100", start: 10, end: 19, total: 100, byteLength: 10 };
+  test("206 coherente pasa (con y sin Content-Range)", () => {
+    assert.equal(OperantMedia.validateRangeChunk(base).ok, true);
+    assert.equal(OperantMedia.validateRangeChunk({ ...base, contentRange: null }).ok, true);
+    assert.equal(OperantMedia.validateRangeChunk({ ...base, contentRange: "bytes 10-19/*" }).ok, true);
+  });
+  test("200 (Range ignorado) se rechaza siempre", () => {
+    const v = OperantMedia.validateRangeChunk({ ...base, status: 200 });
+    assert.equal(v.ok, false);
+    assert.equal(v.reason, "range-ignored");
+  });
+  test("otros HTTP se rechazan con su código", () => {
+    assert.equal(OperantMedia.validateRangeChunk({ ...base, status: 404 }).reason, "http-404");
+    assert.equal(OperantMedia.validateRangeChunk({ ...base, status: 0 }).reason, "http-0");
+  });
+  test("Content-Range desalineado, total distinto o inválido se rechazan", () => {
+    assert.equal(OperantMedia.validateRangeChunk({ ...base, contentRange: "bytes 0-19/100" }).reason, "content-range-mismatch");
+    assert.equal(OperantMedia.validateRangeChunk({ ...base, contentRange: "bytes 10-18/100" }).reason, "content-range-mismatch");
+    assert.equal(OperantMedia.validateRangeChunk({ ...base, contentRange: "bytes 10-19/999" }).reason, "content-range-total-mismatch");
+    assert.equal(OperantMedia.validateRangeChunk({ ...base, contentRange: "garbage" }).reason, "content-range-invalid");
+  });
+  test("longitud distinta a la pedida se rechaza", () => {
+    assert.equal(OperantMedia.validateRangeChunk({ ...base, byteLength: 9 }).reason, "length-mismatch");
+    assert.equal(OperantMedia.validateRangeChunk({ ...base, byteLength: 11 }).reason, "length-mismatch");
+  });
+});

@@ -297,6 +297,23 @@ export function ensureExtension(name, ext) {
   return `${name}.${e}`;
 }
 
+// Expande un patrón de nombre con tokens ({name}, {ext}, {n}, {domain},
+// {title}, {date}, {w}, {h}...) y lo sanea como cualquier nombre de página:
+// los tokens desconocidos se eliminan, el resultado no puede contener
+// separadores ni traversal, y la extensión del token `ext` se garantiza al
+// final. Patrón vacío -> fallback tal cual (nombre automático del llamador).
+export function expandNamePattern(pattern, tokens, fallback) {
+  const base = fallback || "descarga";
+  const raw = String(pattern || "");
+  if (!raw.trim()) return base;
+  const map = tokens || {};
+  let out = raw.replace(/\{(\w+)\}/g, (m, k) => (k in map ? String(map[k] ?? "") : ""));
+  out = out.replace(/\s+/g, " ").trim().replace(/^[-_\s.]+/, "").replace(/[-_\s.]+$/, "");
+  const cleaned = sanitizeFileName(out, { fallback: base });
+  const ext = map.ext ? String(map.ext) : "";
+  return ensureExtension(cleaned, ext);
+}
+
 // Nombre único dentro de un conjunto, preservando la extensión:
 // "video.mp4" → "video (2).mp4". A diferencia del patrón anterior del panel,
 // parte SIEMPRE del nombre original (no del ya sustituido), así que la
@@ -351,6 +368,7 @@ const Filename = {
   filenameFromResponse,
   mimeToExt,
   ensureExtension,
+  expandNamePattern,
   uniqueFileName,
   zipEntryName,
   splitExt,

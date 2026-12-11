@@ -20,7 +20,7 @@ import { HLSFast } from "../shared/hls-fast.js";
 // pista: el mismo streaming a OPFS que HLS, vía OperantDash.
 import { OperantDash } from "../shared/dash-fast.js";
 // ÚNICA FUENTE DE VERDAD de nombres de archivo (compartida con el SW).
-import { sanitizeFileName, ensureExtension, zipEntryName } from "../shared/filename.js";
+import { sanitizeFileName, ensureExtension, zipEntryName, expandNamePattern } from "../shared/filename.js";
 
 // CSS del indicador de descarga (componente compartido con el overlay).
 const dlCss = window.OperantDLIndicatorCSS || window.NTDLIndicatorCSS;
@@ -377,10 +377,7 @@ function downloadName(item, index = 0) {
     w: item.w ? String(item.w) : "",
     h: item.h ? String(item.h) : "",
   };
-  let out = pattern.replace(/\{(\w+)\}/g, (m, k) => (k in tokens ? tokens[k] : ""));
-  out = out.replace(/\s+/g, " ").trim().replace(/^[-_\s.]+/, "").replace(/[-_\s.]+$/, "");
-  const cleaned = sanitizeFileName(out, { fallback: base });
-  return ensureExtension(cleaned, ext);
+  return expandNamePattern(pattern, tokens, base);
 }
 
 function metaString(item) {
@@ -4252,19 +4249,21 @@ async function dlFetchChunk(job) {
         if (res.status !== 206) {
           throw new Error(res.status === 200 ? "HTTP 200: el servidor ignoró el Range (no soporta descargas parciales)" : `HTTP ${res.status}`);
         }
-        const cr = res.headers.get("content-range");
-        if (cr) {
-          const m = cr.match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
-          if (!m || Number(m[1]) !== start || Number(m[2]) !== end) {
-            throw new Error(`Content-Range inesperado (${cr}, esperado bytes ${start}-${end})`);
-          }
-          if (m[3] !== "*" && Number(m[3]) !== job.total) {
-            throw new Error(`Content-Range total (${m[3]}) no coincide con el tamaño declarado (${job.total})`);
-          }
-        }
         const buf = await res.arrayBuffer();
-        if (buf.byteLength !== expected) {
-          throw new Error(`Chunk ${index} incompleto (${buf.byteLength}/${expected} bytes)`);
+        const verdict = OperantMedia.validateRangeChunk({
+          status: res.status,
+          contentRange: res.headers.get("content-range"),
+          start,
+          end,
+          total: job.total,
+          byteLength: buf.byteLength,
+        });
+        if (!verdict.ok) {
+          throw new Error(
+            verdict.reason === "range-ignored"
+              ? "HTTP 200: el servidor ignoró el Range (no soporta descargas parciales)"
+              : `Chunk ${index} inválido (${verdict.reason}: ${buf.byteLength}/${expected} bytes)`
+          );
         }
         if (job.total > DL_OPFS_MIN) {
           try {

@@ -150,6 +150,23 @@
     return out;
   }
 
+  // Valida una respuesta a un Range pedido (función pura, testeada): 206
+  // obligatorio (un 200 es un servidor que ignora Range y su cuerpo entero
+  // desalinearia el ensamble), Content-Range coherente con lo pedido y con
+  // el total declarado, y longitud exacta del chunk.
+  function validateRangeChunk({ status, contentRange, start, end, total, byteLength }) {
+    if (status === 200) return { ok: false, reason: "range-ignored" };
+    if (status !== 206) return { ok: false, reason: `http-${status}` };
+    if (contentRange) {
+      const mm = String(contentRange).match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+      if (!mm) return { ok: false, reason: "content-range-invalid" };
+      if (Number(mm[1]) !== start || Number(mm[2]) !== end) return { ok: false, reason: "content-range-mismatch" };
+      if (mm[3] !== "*" && total > 0 && Number(mm[3]) !== total) return { ok: false, reason: "content-range-total-mismatch" };
+    }
+    if (byteLength !== end - start + 1) return { ok: false, reason: "length-mismatch" };
+    return { ok: true };
+  }
+
   // Nivel 2: GET con Range (0-511) — fallback cuando HEAD falla o es ambiguo.
   async function fetchRangeHead(url, bytes = 511) {
     const ctrl = new AbortController();
@@ -879,6 +896,7 @@
   const OperantMedia = {
     classifyExt,
     extOf,
+    validateRangeChunk,
     fetchHead,
     fetchRangeHead,
     detectMagic,
