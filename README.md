@@ -55,6 +55,11 @@ Incorpora un **Side Panel profesional** de alta densidad visual, descargas optim
 * Transfiere los flujos al host nativo para su concatenación y empaquetado instantáneo con `ffmpeg` en `~/Downloads/Operant/`.
 * **Fallback de pantalla** (`tabCapture`, permiso opcional): cuando no hay stream ni buffers MSE accesibles, graba la pestaña tal cual se ve (`MediaRecorder` → fichero en streaming por OPFS) desde el botón de la cabecera o desde el menú contextual «Grabar pantalla de la pestaña».
 
+### 7. DASH en navegador, carpeta destino e idiomas
+* **DASH sin companion**: los manifiestos DASH de una sola pista se descargan y ensamblan en el navegador (init + segmentos en orden, streaming a disco vía OPFS); los de audio separado se muxean con el host nativo.
+* **Carpeta destino** (Chromium): elige una carpeta una vez y las entregas por cola/HLS/DASH/grabaciones se escriben ahí directamente (persistida entre sesiones); sin permiso vigente se usa el gestor de descargas del navegador.
+* **Interfaz es/en**: selector de idioma en Ajustes (auto/es/en) persistido; el panel y el reproductor siguen el idioma elegido.
+
 ---
 
 ## Estructura del Repositorio
