@@ -1,0 +1,418 @@
+// i18n.js — Internacionalización de la UI del panel (y del reproductor).
+//
+// Diccionario es/en con paridad exacta de claves (lo verifica
+// tests/unit/i18n-ui.test.js junto con que cada data-i18n del HTML tenga
+// traducción en ambos). Se carga como script clásico ANTES de panel.js
+// (mismo patrón que icons.js) y expone globalThis.OperantI18n.
+//
+// Alcance honesto: las cadenas ESTÁTICAS del HTML (data-i18n*) y un
+// subconjunto de mensajes dinámicos frecuentes vía t(). El resto de
+// mensajes dinámicos del panel siguen en español hasta migrarlos; el
+// fallback de t() es siempre el español, nunca la clave cruda.
+
+(function (global) {
+  "use strict";
+
+  const STRINGS = {
+    es: {
+      doc_title: "Operant",
+      sel_all: "Todo",
+      sel_all_title: "Seleccionar todos los visibles (con filtros activos)",
+      clear_sel_title: "Limpiar selección",
+      search_ph: "Buscar (Ctrl+F)…",
+      zip_title: "Descargar elementos seleccionados en archivo zip",
+      layout_title: "Vista",
+      refresh_title: "Re-escaneo manual (muestra progreso)",
+      refresh_aria: "Actualizar",
+      companion_title: "Operant Companion (yt-dlp / ffmpeg)",
+      record_title: "Grabar vídeo (buffers MSE, requiere host nativo)",
+      record_aria: "Grabar vídeo",
+      screenrec_title: "Grabar pantalla de la pestaña (fallback cuando no hay stream directo)",
+      screenrec_aria: "Grabar pantalla de la pestaña",
+      filter_title: "Ajustes y opciones (tema, descargas, filtros)",
+      filter_aria: "Ajustes",
+      ytdl_title: "Descargar el primer vídeo/audio visible con yt-dlp",
+      tab_images: "Imágenes",
+      tab_videos: "Vídeos",
+      tab_audio: "Audio",
+      tab_files: "Archivos",
+      scan_text: "Analizando…",
+      stop_scan_title: "Detener escaneo",
+      settings_title: "Ajustes & Opciones",
+      theme_label: "Tema",
+      theme_dark: "Oscuro",
+      theme_dark_title: "Tema oscuro (Warm Ink)",
+      theme_light: "Blanco",
+      theme_light_title: "Tema claro (Paper Light)",
+      theme_auto: "Auto",
+      theme_auto_title: "Detectar según el sistema",
+      lang_label: "Idioma",
+      lang_auto: "Automático",
+      lang_es: "Español",
+      lang_en: "English",
+      filters_label: "Filtros & Orden",
+      minsize_label: "Tamaño mín.",
+      size_all: "Tamaño: todo",
+      ext_label: "Extensión",
+      ext_all: "Tipo: todo",
+      sort_label: "Ordenar",
+      sort_smart: "Orden: web (grandes primero)",
+      sort_size: "Orden: tamaño / peso",
+      sort_dims: "Orden: dimensiones",
+      sort_detect: "Orden: detección pura",
+      sort_domain: "Orden: dominio",
+      domain_label: "Dominio",
+      domain_ph: "dominio…",
+      minw_label: "Ancho mín.",
+      minw_title: "Ocultar imágenes más estrechas que esto (las de dimensiones desconocidas se quedan)",
+      minh_label: "Alto mín.",
+      minh_title: "Ocultar imágenes más bajas que esto (las de dimensiones desconocidas se quedan)",
+      pattern_label: "Patrón de nombre",
+      pattern_title: "Patrón para los ficheros descargados. Tokens: {name} {ext} {n} (posición 01, 02…) {domain} {title} {date} (AAAAMMDD) {w} {h}. Vacío = nombre automático.",
+      thumb_label: "Tamaño",
+      thumb_title: "Tamaño de thumbnail (masonry)",
+      dl_label: "Descarga",
+      dl_title: "Cómo se dispara la descarga desde las cards",
+      dl_click: "click en el botón (recomendado)",
+      dl_hold: "hover sostenido ~700 ms",
+      chk_hide_small: "ocultar <10 KB",
+      chk_hide_small_title: "Ocultar imágenes conocidas <10 KB (iconos/trackers)",
+      chk_dupes: "resaltar duplicados",
+      chk_dupes_title: "Resaltar posibles duplicados (mismo recurso, distinto CDN)",
+      chk_auto: "auto-detect",
+      chk_auto_title: "Auto-detectar cambios (SPAs)",
+      chk_overlay: "overlay en la página",
+      chk_overlay_title: "Botón flotante sobre las imágenes/vídeos en la página real (sin abrir el panel)",
+      chk_overlay_svg: "overlay: ignorar SVG",
+      chk_overlay_svg_title: "Ignorar imágenes SVG en el overlay (iconos/logos)",
+      overlay_min_label: "Overlay: tamaño mín.",
+      overlay_min_title: "Tamaño mínimo (px del lado menor) para mostrar el overlay; 0 = sin mínimo",
+      btn_export: "Exportar URLs",
+      btn_export_title: "Exportar URLs filtradas (.txt)",
+      btn_history: "Historial",
+      btn_history_title: "Historial de descargas",
+      btn_process: "Procesar",
+      btn_process_title: "Procesar con ffmpeg (host nativo)",
+      btn_clear_filters: "Limpiar filtros",
+      btn_clear_filters_title: "Quitar búsqueda y filtros",
+      grid_aria: "Resultados detectados. Flechas para recorrer, Intro para abrir.",
+      empty_title_init: "Sin resultados",
+      empty_hint_init: "Pulsa «Actualizar» para re-escaneo. Los streams (m3u8/mpd) se capturan solos vía webRequest.",
+      lb_zoom_out: "Alejar",
+      lb_zoom_in: "Acercar",
+      lb_reset: "Restablecer zoom",
+      lb_download: "Descargar",
+      lb_open: "Abrir en pestaña nueva",
+      lb_close: "Cerrar (Esc)",
+      lb_prev: "Anterior",
+      lb_next: "Siguiente",
+      vd_popout_title: "Ventana flotante (pantalla completa real)",
+      vd_popout_aria: "Ventana flotante",
+      pdf_title: "Vista previa del PDF",
+      proc_title: "Procesar con ffmpeg (nativo)",
+      proc_source: "Archivo detectado en la página",
+      proc_op: "Operación",
+      proc_opt_mp3: "Extraer audio (mp3, 192 kbps)",
+      proc_opt_remux: "Remux a mp4 (sin recodificar)",
+      proc_opt_webm: "Convertir a webm",
+      proc_opt_compress: "Comprimir (h264 + aac)",
+      proc_opt_resize: "Reescalar vídeo al 50%",
+      proc_opt_jpg: "Imagen → jpg",
+      proc_opt_webp: "Imagen → webp",
+      proc_quality_label: "Calidad (CRF: menor = mejor calidad/más peso)",
+      proc_q_high: "Alta (23)",
+      proc_q_med: "Media (28)",
+      proc_q_low: "Baja (34)",
+      proc_status: "El procesado ocurre en tu PC con el ffmpeg del host nativo (rápido, todos los codecs). El resultado se guarda en ~/Downloads/Operant/.",
+      proc_run: "Procesar",
+      dl_dialog_title: "Descargas",
+      dl_concurrency: "Descargas simultáneas (cola):",
+      close_title: "Cerrar",
+      tools_title: "Herramientas (yt-dlp / ffmpeg)",
+      companion_desc_init: "Comprobando estado del host nativo…",
+      btn_reconnect: "Reconectar",
+      btn_reconnect_title: "Recomprobar conexión",
+      tool_checking: "comprobando…",
+      btn_install: "Instalar",
+      btn_uninstall: "Desinstalar",
+      btn_uninstall_title: "Desinstalar herramienta de ~/Operant/bin/",
+      quality_title: "Calidades disponibles (yt-dlp -F)",
+      quality_run: "Descargar",
+      history_title: "Historial de descargas",
+      history_search_ph: "Buscar por nombre, URL o página…",
+      btn_history_export: "Exportar historial (.json)",
+      // Mensajes dinámicos migrados (panel.js vía t()):
+      scanning: "Escaneando…",
+      counter_image_one: "{n} imagen encontrada",
+      counter_image_other: "{n} imágenes encontradas",
+      counter_video_one: "{n} vídeo encontrado",
+      counter_video_other: "{n} vídeos encontrados",
+      counter_audio_one: "{n} audio encontrado",
+      counter_audio_other: "{n} audios encontrados",
+      counter_file_one: "{n} archivo encontrado",
+      counter_file_other: "{n} archivos encontrados",
+      empty_filters_title: "Nada coincide con los filtros",
+      empty_filters_hint: "Ajusta la búsqueda, el tamaño mínimo, la extensión o el dominio.",
+      empty_hide_small_title: "Todo oculto por «ocultar <10 KB»",
+      empty_hide_small_hint: "Los {n} de esta vista pesan menos de 10 KB. Desmarca la opción para verlos.",
+      st_downloading: "Descargando {name}…",
+      st_completed: "Descarga completada: {name}",
+      st_completed_size: "Descarga completada: {name} ({size})",
+      st_failed: "No se pudo descargar: {name}",
+      st_queued: "En cola: {name}",
+      st_detected_count: "{n} medios detectados",
+      scan_done_one: "Escaneo completado · {n} medio detectado (100%)",
+      scan_done_many: "Escaneo completado · {n} medios detectados (100%)",
+      st_rec_stopping: "Parando la grabación…",
+      player_title: "Operant — Reproductor",
+      player_no_src: "Sin fuente de vídeo (src vacío).",
+      player_stream_error: "Error de stream: {detail}",
+      player_unknown: "desconocido",
+      player_fullscreen_unavailable: "Pantalla completa no disponible aquí.",
+      st_downloading_queue: "Descargando {name}… (cola de chunks)",
+      fs_dir_label: "Carpeta destino",
+      fs_pick: "Elegir carpeta…",
+      fs_clear_title: "Quitar carpeta destino",
+      empty_unreachable_title: "Página no escaneable",
+      empty_unreachable_hint: "Página del sistema (chrome:// o protegida). Pulsa «Actualizar» para re-escanear en páginas web estándar. Los streams (m3u8/mpd) se capturan solos vía webRequest.",
+      empty_tab_title: "No hay {label} en esta página",
+      empty_tab_others_hint: "Hay {list}. Cambia de pestaña arriba.",
+      empty_tab_others_item: "{n} en {label}",
+      empty_tab_hint: "Cambia de pestaña o pulsa «Actualizar».",
+      empty_generic_hint: "Ajusta la búsqueda o los filtros.",
+    },
+    en: {
+      doc_title: "Operant",
+      sel_all: "All",
+      sel_all_title: "Select all visible (with active filters)",
+      clear_sel_title: "Clear selection",
+      search_ph: "Search (Ctrl+F)…",
+      zip_title: "Download selected items as a zip file",
+      layout_title: "View",
+      refresh_title: "Manual re-scan (shows progress)",
+      refresh_aria: "Refresh",
+      companion_title: "Operant Companion (yt-dlp / ffmpeg)",
+      record_title: "Record video (MSE buffers, requires native host)",
+      record_aria: "Record video",
+      screenrec_title: "Record this tab's screen (fallback when there is no direct stream)",
+      screenrec_aria: "Record this tab's screen",
+      filter_title: "Settings & options (theme, downloads, filters)",
+      filter_aria: "Settings",
+      ytdl_title: "Download the first visible video/audio with yt-dlp",
+      tab_images: "Images",
+      tab_videos: "Videos",
+      tab_audio: "Audio",
+      tab_files: "Files",
+      scan_text: "Analyzing…",
+      stop_scan_title: "Stop scan",
+      settings_title: "Settings & Options",
+      theme_label: "Theme",
+      theme_dark: "Dark",
+      theme_dark_title: "Dark theme (Warm Ink)",
+      theme_light: "Light",
+      theme_light_title: "Light theme (Paper Light)",
+      theme_auto: "Auto",
+      theme_auto_title: "Detect from the system",
+      lang_label: "Language",
+      lang_auto: "Automatic",
+      lang_es: "Español",
+      lang_en: "English",
+      filters_label: "Filters & Order",
+      minsize_label: "Min. size",
+      size_all: "Size: all",
+      ext_label: "Extension",
+      ext_all: "Type: all",
+      sort_label: "Sort",
+      sort_smart: "Order: web (largest first)",
+      sort_size: "Order: size / weight",
+      sort_dims: "Order: dimensions",
+      sort_detect: "Order: pure detection",
+      sort_domain: "Order: domain",
+      domain_label: "Domain",
+      domain_ph: "domain…",
+      minw_label: "Min. width",
+      minw_title: "Hide images narrower than this (unknown dimensions are kept)",
+      minh_label: "Min. height",
+      minh_title: "Hide images shorter than this (unknown dimensions are kept)",
+      pattern_label: "Name pattern",
+      pattern_title: "Pattern for downloaded files. Tokens: {name} {ext} {n} (position 01, 02…) {domain} {title} {date} (YYYYMMDD) {w} {h}. Empty = automatic name.",
+      thumb_label: "Size",
+      thumb_title: "Thumbnail size (masonry)",
+      dl_label: "Download",
+      dl_title: "How downloads are triggered from cards",
+      dl_click: "button click (recommended)",
+      dl_hold: "hold hover ~700 ms",
+      chk_hide_small: "hide <10 KB",
+      chk_hide_small_title: "Hide known images <10 KB (icons/trackers)",
+      chk_dupes: "highlight duplicates",
+      chk_dupes_title: "Highlight possible duplicates (same resource, different CDN)",
+      chk_auto: "auto-detect",
+      chk_auto_title: "Auto-detect changes (SPAs)",
+      chk_overlay: "in-page overlay",
+      chk_overlay_title: "Floating button over images/videos on the real page (without opening the panel)",
+      chk_overlay_svg: "overlay: ignore SVG",
+      chk_overlay_svg_title: "Ignore SVG images in the overlay (icons/logos)",
+      overlay_min_label: "Overlay: min. size",
+      overlay_min_title: "Minimum size (px of the shorter side) to show the overlay; 0 = no minimum",
+      btn_export: "Export URLs",
+      btn_export_title: "Export filtered URLs (.txt)",
+      btn_history: "History",
+      btn_history_title: "Download history",
+      btn_process: "Process",
+      btn_process_title: "Process with ffmpeg (native host)",
+      btn_clear_filters: "Clear filters",
+      btn_clear_filters_title: "Clear search and filters",
+      grid_aria: "Detected results. Arrow keys to browse, Enter to open.",
+      empty_title_init: "No results",
+      empty_hint_init: "Press \"Refresh\" to re-scan. Streams (m3u8/mpd) are captured automatically via webRequest.",
+      lb_zoom_out: "Zoom out",
+      lb_zoom_in: "Zoom in",
+      lb_reset: "Reset zoom",
+      lb_download: "Download",
+      lb_open: "Open in new tab",
+      lb_close: "Close (Esc)",
+      lb_prev: "Previous",
+      lb_next: "Next",
+      vd_popout_title: "Floating window (real fullscreen)",
+      vd_popout_aria: "Floating window",
+      pdf_title: "PDF preview",
+      proc_title: "Process with ffmpeg (native)",
+      proc_source: "File detected on the page",
+      proc_op: "Operation",
+      proc_opt_mp3: "Extract audio (mp3, 192 kbps)",
+      proc_opt_remux: "Remux to mp4 (no re-encode)",
+      proc_opt_webm: "Convert to webm",
+      proc_opt_compress: "Compress (h264 + aac)",
+      proc_opt_resize: "Resize video to 50%",
+      proc_opt_jpg: "Image → jpg",
+      proc_opt_webp: "Image → webp",
+      proc_quality_label: "Quality (CRF: lower = better quality/heavier)",
+      proc_q_high: "High (23)",
+      proc_q_med: "Medium (28)",
+      proc_q_low: "Low (34)",
+      proc_status: "Processing happens on your PC with the native host's ffmpeg (fast, all codecs). The result is saved to ~/Downloads/Operant/.",
+      proc_run: "Process",
+      dl_dialog_title: "Downloads",
+      dl_concurrency: "Simultaneous downloads (queue):",
+      close_title: "Close",
+      tools_title: "Tools (yt-dlp / ffmpeg)",
+      companion_desc_init: "Checking native host status…",
+      btn_reconnect: "Reconnect",
+      btn_reconnect_title: "Re-check connection",
+      tool_checking: "checking…",
+      btn_install: "Install",
+      btn_uninstall: "Uninstall",
+      btn_uninstall_title: "Uninstall tool from ~/Operant/bin/",
+      quality_title: "Available qualities (yt-dlp -F)",
+      quality_run: "Download",
+      history_title: "Download history",
+      history_search_ph: "Search by name, URL or page…",
+      btn_history_export: "Export history (.json)",
+      scanning: "Scanning…",
+      counter_image_one: "{n} image found",
+      counter_image_other: "{n} images found",
+      counter_video_one: "{n} video found",
+      counter_video_other: "{n} videos found",
+      counter_audio_one: "{n} audio found",
+      counter_audio_other: "{n} audios found",
+      counter_file_one: "{n} file found",
+      counter_file_other: "{n} files found",
+      empty_filters_title: "Nothing matches the filters",
+      empty_filters_hint: "Adjust the search, minimum size, extension or domain.",
+      empty_hide_small_title: "All hidden by \"hide <10 KB\"",
+      empty_hide_small_hint: "The {n} in this view are under 10 KB. Uncheck the option to see them.",
+      st_downloading: "Downloading {name}…",
+      st_completed: "Download complete: {name}",
+      st_completed_size: "Download complete: {name} ({size})",
+      st_failed: "Could not download: {name}",
+      st_queued: "Queued: {name}",
+      st_detected_count: "{n} media items detected",
+      scan_done_one: "Scan complete · {n} media item detected (100%)",
+      scan_done_many: "Scan complete · {n} media items detected (100%)",
+      st_rec_stopping: "Stopping recording…",
+      player_title: "Operant — Player",
+      player_no_src: "No video source (empty src).",
+      player_stream_error: "Stream error: {detail}",
+      player_unknown: "unknown",
+      player_fullscreen_unavailable: "Fullscreen not available here.",
+      st_downloading_queue: "Downloading {name}… (chunk queue)",
+      fs_dir_label: "Destination folder",
+      fs_pick: "Choose folder…",
+      fs_clear_title: "Clear destination folder",
+      empty_unreachable_title: "Page cannot be scanned",
+      empty_unreachable_hint: "System page (chrome:// or protected). Press «Refresh» to re-scan on standard web pages. Streams (m3u8/mpd) are captured automatically via webRequest.",
+      empty_tab_title: "No {label} on this page",
+      empty_tab_others_hint: "There are {list}. Switch tabs above.",
+      empty_tab_others_item: "{n} in {label}",
+      empty_tab_hint: "Switch tabs or press «Refresh».",
+      empty_generic_hint: "Adjust the search or the filters.",
+    },
+  };
+
+  function resolveLang(pref) {
+    if (pref === "es" || pref === "en") return pref;
+    try {
+      const nav = global.navigator?.language || "";
+      return /^en\b/i.test(nav) ? "en" : "es";
+    } catch {
+      return "es";
+    }
+  }
+
+  function t(lang, key, vars) {
+    const dict = STRINGS[lang] || STRINGS.es;
+    let s = dict[key] || STRINGS.es[key] || key;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) {
+        s = s.split("{" + k + "}").join(String(v));
+      }
+    }
+    return s;
+  }
+
+  // Aplica el diccionario a los elementos marcados en el HTML:
+  // data-i18n (texto), data-i18n-title (title), data-i18n-aria (aria-label),
+  // data-i18n-ph (placeholder). No toca hijos con otros data-i18n si el
+  // elemento solo contiene el texto (los contadores de tabs van en spans
+  // propios, por eso las etiquetas de tab llevan el span dentro del botón:
+  // ahí el texto directo se reemplaza conservando nodos elemento).
+  function apply(lang) {
+    const doc = global.document;
+    if (!doc) return lang;
+    doc.documentElement.lang = lang;
+    if (doc.title !== undefined) doc.title = t(lang, "doc_title");
+    const setTextKept = (el, value) => {
+      // Reemplaza el texto directo conservando elementos hijos (spans de conteo).
+      let done = false;
+      for (const node of el.childNodes) {
+        if (node.nodeType === 3 && node.textContent.trim()) {
+          node.textContent = " " + value + " ";
+          done = true;
+          break;
+        }
+      }
+      if (!done) el.textContent = value;
+    };
+    doc.querySelectorAll("[data-i18n]").forEach((el) => {
+      setTextKept(el, t(lang, el.getAttribute("data-i18n")));
+    });
+    doc.querySelectorAll("[data-i18n-title]").forEach((el) => {
+      el.setAttribute("title", t(lang, el.getAttribute("data-i18n-title")));
+    });
+    doc.querySelectorAll("[data-i18n-aria]").forEach((el) => {
+      el.setAttribute("aria-label", t(lang, el.getAttribute("data-i18n-aria")));
+    });
+    doc.querySelectorAll("[data-i18n-ph]").forEach((el) => {
+      el.setAttribute("placeholder", t(lang, el.getAttribute("data-i18n-ph")));
+    });
+    return lang;
+  }
+
+  global.OperantI18n = {
+    STRINGS,
+    resolveLang,
+    t,
+    apply,
+    supported: Object.keys(STRINGS),
+  };
+})(typeof globalThis !== "undefined" ? globalThis : this);
