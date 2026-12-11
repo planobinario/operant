@@ -19,6 +19,12 @@ import { HLSFast } from "../shared/hls-fast.js";
 // DASH en navegador (sin companion) cuando el manifiesto es de una sola
 // pista: el mismo streaming a OPFS que HLS, vía OperantDash.
 import { OperantDash } from "../shared/dash-fast.js";
+// Predicado puro de filtrado (testeado sin DOM): sortedItems solo lee inputs.
+import { itemPassesFilters } from "../shared/filter-logic.js";
+// Destino FS Access (carpeta elegida): es un módulo ESM, NO un script
+// clásico — sus `export` lo invalidarían como <script> (el global nunca
+// llegaba a existir y la rama FS de dlDeliver era código muerto).
+import { OperantFsTarget } from "../shared/fs-target.js";
 // ÚNICA FUENTE DE VERDAD de nombres de archivo (compartida con el SW).
 import { sanitizeFileName, ensureExtension, zipEntryName, expandNamePattern } from "../shared/filename.js";
 
@@ -451,30 +457,18 @@ function sortedItems() {
   const ext = fExt.value;
   const domain = fDomain.value.trim().toLowerCase();
 
-  const list = state.items.filter((it) => {
-    if (it.type !== state.tab) return false;
-    // Init segments de fMP4 (X/Instagram): metadata sin vídeo — no son
-    // descargables y no deben mostrarse como medios.
-    if (it.method === "init") return false;
-    // Componentes de stream (variantes solo-vídeo, pistas de audio, inits)
-    // ya RELACIONADOS con su master: ocultos — el panel muestra UNA entrada
-    // por vídeo (el master, que muxea con el companion).
-    if (it.component) return false;
-    // Tamaño desconocido (?): NUNCA se excluye por filtros de tamaño. Un item
-    // sin tamaño no es "0 KB", es "no aplicable" — el usuario debe verlo con
-    // su badge "?" y decidir, no desaparece silenciosamente.
-    const sizeKnown = it.sizeKB !== null && it.sizeKB !== undefined;
-    if (sizeKnown && minKb > 0 && it.sizeKB < minKb) return false;
-    if (sizeKnown && viewPrefs.hideSmall && it.sizeKB > 0 && it.sizeKB < 10) return false;
-    // Dimensiones desconocidas NUNCA excluyen (misma filosofía que el tamaño
-    // desconocido): solo se oculta lo que se sabe más pequeño que el mínimo.
-    if (minW > 0 && it.w && it.w < minW) return false;
-    if (minH > 0 && it.h && it.h < minH) return false;
-    if (ext && it.ext !== ext) return false;
-    if (domain && !it.domain.includes(domain)) return false;
-    if (q && !itemName(it).toLowerCase().includes(q) && !it.url.toLowerCase().includes(q)) return false;
-    return true;
-  });
+  const filterCtx = {
+    tab: state.tab,
+    q,
+    minKb,
+    minW,
+    minH,
+    ext,
+    domain,
+    hideSmall: viewPrefs.hideSmall,
+    nameOf: itemName,
+  };
+  const list = state.items.filter((it) => itemPassesFilters(it, filterCtx));
 
   const s = viewPrefs.sort || "smart";
   if (s === "smart") {
@@ -4383,12 +4377,12 @@ async function dlFinish(job, chunks) {
 
 async function restoreFsDir() {
   const field = document.getElementById("fsDirField");
-  if (!window.OperantFsTarget?.isFsAccessSupported()) {
+  if (!OperantFsTarget?.isFsAccessSupported()) {
     if (field) field.hidden = true;
     return;
   }
   try {
-    const handle = await window.OperantFsTarget.loadDirHandle();
+    const handle = await OperantFsTarget.loadDirHandle();
     if (handle) {
       fsDirHandle = handle;
       fsDirName.textContent = handle.name;
@@ -4405,7 +4399,7 @@ btnPickDir.addEventListener("click", async () => {
     fsDirHandle = handle;
     fsDirName.textContent = handle.name;
     btnClearFsDir.hidden = false;
-    await window.OperantFsTarget?.saveDirHandle(handle);
+    await OperantFsTarget.saveDirHandle(handle);
     statusText.textContent = t("st_fs_dir_chosen", { name: handle.name });
   } catch {
     /* cancelado por el usuario: sin cambio */
@@ -4416,7 +4410,7 @@ btnClearFsDir.addEventListener("click", async () => {
   fsDirHandle = null;
   fsDirName.textContent = "";
   btnClearFsDir.hidden = true;
-  await window.OperantFsTarget?.clearDirHandle();
+  await OperantFsTarget.clearDirHandle();
 });
 
 async function dlDeliver(blob, job) {
@@ -4425,10 +4419,10 @@ async function dlDeliver(blob, job) {
   // async, un permiso "prompt" no se puede pedir: decideDeliverTarget cae
   // a chrome.downloads en ese caso. Las descargas directas por URL
   // (downloadOne) no pasan por aquí y usan el gestor del navegador.
-  if (fsDirHandle && window.OperantFsTarget) {
-    const perm = await window.OperantFsTarget.queryWritePermission(fsDirHandle).catch(() => "denied");
-    if (window.OperantFsTarget.decideDeliverTarget({ hasHandle: true, permission: perm }) === "fs") {
-      job.finalName = await window.OperantFsTarget.writeBlobToDir(fsDirHandle, job.name, blob);
+  if (fsDirHandle && OperantFsTarget) {
+    const perm = await OperantFsTarget.queryWritePermission(fsDirHandle).catch(() => "denied");
+    if (OperantFsTarget.decideDeliverTarget({ hasHandle: true, permission: perm }) === "fs") {
+      job.finalName = await OperantFsTarget.writeBlobToDir(fsDirHandle, job.name, blob);
       return;
     }
   }

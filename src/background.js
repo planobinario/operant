@@ -7,6 +7,9 @@
 
 // ÚNICA FUENTE DE VERDAD de detección/descarga (compartida con el panel).
 import { OperantMedia } from "./shared/media-core.js";
+// Construcción de filtros DNR (host sin escapar / URL exacta anclada):
+// lógica pura testeada en tests/unit/dnr-filter.test.js.
+import { buildDnrAuthTarget } from "./shared/dnr-filter.js";
 // Ruta rápida HLS 100% en navegador (mismo motor que ejecuta el panel):
 // parseo m3u8 + fetch paralelo + AES-128 (WebCrypto) + concat fMP4/TS.
 import { HLSFast } from "./shared/hls-fast.js";
@@ -102,11 +105,9 @@ function allocDnrRuleId() {
   return dnrNextRuleId++;
 }
 
-// Escapa los metacaracteres del lenguaje urlFilter de declarativeNetRequest
-// para que la URL se trate como literal.
-function dnrEscapeFilter(value) {
-  return String(value).replace(/[*|^:?\\]/g, (ch) => `\\${ch}`);
-}
+// dnrEscapeFilter/buildDnrAuthTarget viven en shared/dnr-filter.js (puros y
+// testeados): la regla por host NO se escapa (||host es sintaxis DNR) y la
+// exacta va escapada y anclada |url| — ver ese módulo para el porqué.
 
 // Cabecera Cookie para una URL, si el usuario ha concedido el permiso
 // `cookies`. Es la ÚNICA vía bajo MV3 para reenviar cookies HttpOnly en un
@@ -149,14 +150,14 @@ async function hasCookiesPermission() {
 
 // Inyecta Referer (y Cookie si hay permiso) en las peticiones de la extensión
 // hacia una URL o un host. `key` identifica la regla viva para poder retirarla.
-async function dnrInstallAuthRule(key, filter, referer, opts = {}) {
+async function dnrInstallAuthRule(key, target, referer) {
   if (!chrome.declarativeNetRequest) return false;
   const headers = [];
   if (referer) headers.push({ header: "Referer", operation: "set", value: referer });
   if (await hasCookiesPermission()) {
     // Las cookies se piden con una URL REAL: para reglas por host el filtro
     // es `||host` (no es una URL: chrome.cookies.getAll lo rechazaría siempre).
-    const cookie = await cookieHeaderFor(opts.cookieUrl || filter);
+    const cookie = await cookieHeaderFor(target.cookieUrl);
     if (cookie) headers.push({ header: "Cookie", operation: "set", value: cookie });
   }
   if (!headers.length) return false;
@@ -174,11 +175,7 @@ async function dnrInstallAuthRule(key, filter, referer, opts = {}) {
             initiatorDomains: [chrome.runtime.id], // solo peticiones de la extensión
             resourceTypes: ["xmlhttprequest", "media", "other"],
             isUrlFilterCaseSensitive: true,
-            // Regla por host: `||hostname` es sintaxis DNR (ancla de dominio);
-            // escapar las `|` lo convertía en substring literal que jamás
-            // casa. Regla por URL exacta: escapada Y anclada `|url|` para que
-            // no case una URL que solo contenga la objetivo en su query.
-            urlFilter: opts.hostRule ? filter : `|${dnrEscapeFilter(filter)}|`,
+            urlFilter: target.filter,
           },
         },
       ],
@@ -203,9 +200,11 @@ async function dnrRemoveAuthRule(key) {
   }
 }
 
-// Regla por URL exacta (filtro escapado).
+// Regla por URL exacta (filtro escapado y anclado, vía shared/dnr-filter.js).
 function dnrSetAuthRule(url, referer) {
-  return dnrInstallAuthRule(`url:${url}`, url, referer);
+  const target = buildDnrAuthTarget({ type: "url", url });
+  if (!target) return Promise.resolve(false);
+  return dnrInstallAuthRule(target.key, target, referer);
 }
 function dnrClearAuthRule(url) {
   return dnrRemoveAuthRule(`url:${url}`);
@@ -214,11 +213,9 @@ function dnrClearAuthRule(url) {
 // Regla por HOST: cubre los cientos de segmentos de un m3u8 sin crear una
 // regla por segmento, que agotaría la cuota y sería O(n) mensajes.
 function dnrSetRefererHostRule(hostname, referer) {
-  if (!hostname) return Promise.resolve(false);
-  return dnrInstallAuthRule(`host:${hostname}`, `||${hostname}`, referer, {
-    hostRule: true,
-    cookieUrl: `https://${hostname}/`,
-  });
+  const target = buildDnrAuthTarget({ type: "host", hostname });
+  if (!target) return Promise.resolve(false);
+  return dnrInstallAuthRule(target.key, target, referer);
 }
 function dnrClearRefererHostRule(hostname) {
   return dnrRemoveAuthRule(`host:${hostname}`);
