@@ -1,4 +1,5 @@
 // hls-fast.js — Ruta rápida HLS 100% en navegador (paridad FetchV, sin host nativo).
+/* global module, exports */
 // Pipeline: parseo completo del m3u8 → fetch paralelo de segmentos (concurrencia
 // acotada + reintentos) → descifrado AES-128 con WebCrypto → concatenación
 // binaria fMP4/TS. Sin chrome.*: lógica pura con fetch/crypto inyectables, así
@@ -154,7 +155,8 @@
   // aplican hacia abajo hasta el siguiente), y su media sequence absoluta
   // (base para el IV por defecto). BYTERANGE soportado con offset acumulativo
   // por recurso.
-  function parseMedia(text, baseUrl) {
+  function parseMedia(text, baseUrl, opts = null) {
+    const skipSeqs = opts?.skipSeqs instanceof Set ? opts.skipSeqs : null;
     // Misma guarda que parseMaster: null/undefined no es un playlist, es un
     // "no se puede procesar", y debe devolverse como tal.
     if (!text || typeof text !== "string") return null;
@@ -260,7 +262,12 @@
         // concatenaba la rebanada equivocada.
         const br = attrs.match(/BYTERANGE="?(\d+)(?:@(\d+))?"?/i);
         if (br) {
-          mapByterange = { length: Number(br[1]), offset: br[2] !== undefined ? Number(br[2]) : null };
+          // Sin @offset, el MAP se refiere a los PRIMEROS bytes del recurso
+          // (offset 0): antes quedaba `null` y fetchResource emitía
+          // `Range: bytes=null-…`. No se usa el cursor acumulativo de
+          // segmentos: el MAP es un recurso aparte y en live el tag se
+          // re-parsea en cada poll (re-avanzaría el cursor).
+          mapByterange = { length: Number(br[1]), offset: br[2] !== undefined ? Number(br[2]) : 0 };
         }
         currentMap = { url: resolveUrl(uri, baseUrl), byterange: mapByterange };
         continue;
@@ -280,7 +287,13 @@
       // Línea de recurso: el segmento pendiente.
       const segUrl = resolveUrl(line, baseUrl);
       let byterange = null;
-      if (pendingByterange) {
+      if (pendingByterange && skipSeqs && skipSeqs.has(mediaSequence + segments.length)) {
+        // Segmento ya encolado en un poll anterior (live): su byterange no se
+        // va a usar (dedupe por seq lo descarta) y NO debe re-avanzar el
+        // cursor — hacerlo desplazaba los offsets de los segmentos nuevos.
+        byterange = { offset: 0, length: pendingByterange.length };
+        pendingByterange = null;
+      } else if (pendingByterange) {
         let offset = pendingByterange.offset;
         if (offset === null || offset === undefined) {
           // Offset implícito: RFC 8216 §4.3.2.2 dice que empieza donde acabó el
@@ -352,7 +365,9 @@
     if (!res.ok) throw new Error(`No se pudo obtener la clave AES (${res.status}): ${key.uri}`);
     const buf = new Uint8Array(await res.arrayBuffer());
     if (buf.length !== 16) throw new Error(`La clave AES mide ${buf.length} bytes (esperados 16): ${key.uri}`);
+    if (keyCache.has(key.uri)) keyCache.delete(key.uri);
     keyCache.set(key.uri, buf);
+    while (keyCache.size > 32) keyCache.delete(keyCache.keys().next().value);
     return buf;
   }
 
@@ -405,15 +420,31 @@
     // La descarga de la clave usa este mismo wrapper (con su fallback de
     // credenciales y sus reintentos). Se le expone como propiedad para que
     // fetchKey pueda recibirlo sin cambiar su firma pública.
+    const sleepBackoff = async (ms) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (isAborted()) return;
+        await new Promise((r) => setTimeout(r, Math.min(50, Math.max(1, end - Date.now()))));
+      }
+    };
+    const backoffMs = (attempt, retryAfterSec) => {
+      if (retryAfterSec && Number.isFinite(retryAfterSec)) return Math.min(retryAfterSec * 1000, 30000);
+      return 400 * (attempt + 1) + Math.floor(Math.random() * 250); // jitter anti-sincronía
+    };
     const resource = async (segUrl, byterange) => {
       const headers = {};
       if (byterange) headers.Range = `bytes=${byterange.offset}-${byterange.offset + byterange.length - 1}`;
       let lastErr = null;
       for (let attempt = 0; attempt <= retries; attempt++) {
         if (isAborted()) throw new Error("Descarga cancelada.");
+        let retryAfterSec = null;
         try {
           const res = await doFetch(segUrl, byterange ? { headers, cache: "no-store" } : {});
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          if (!res.ok) {
+            const ra = Number(res.headers?.get?.("retry-after"));
+            if (Number.isFinite(ra) && ra > 0) retryAfterSec = ra;
+            throw new Error(`HTTP ${res.status}`);
+          }
           const buf = new Uint8Array(await res.arrayBuffer());
           if (byterange && buf.byteLength !== byterange.length) {
             throw new Error(`BYTERANGE incompleto (${buf.byteLength}/${byterange.length})`);
@@ -422,7 +453,7 @@
         } catch (e) {
           lastErr = e;
           if (isAborted()) throw new Error("Descarga cancelada.");
-          if (attempt < retries) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          if (attempt < retries) await sleepBackoff(backoffMs(attempt, retryAfterSec));
         }
       }
       throw new Error(`Segmento fallido tras ${retries + 1} intentos: ${segUrl} (${String(lastErr?.message || lastErr)})`);
@@ -433,13 +464,19 @@
       let lastErr = null;
       for (let attempt = 0; attempt <= retries; attempt++) {
         if (isAborted()) throw new Error("Descarga cancelada.");
+        let retryAfterSec = null;
         try {
           const res = await doFetch(u, { cache: "no-store" });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          if (!res.ok) {
+            const ra = Number(res.headers?.get?.("retry-after"));
+            if (Number.isFinite(ra) && ra > 0) retryAfterSec = ra;
+            throw new Error(`HTTP ${res.status}`);
+          }
           return res;
         } catch (e) {
           lastErr = e;
-          if (attempt < retries) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          if (isAborted()) throw new Error("Descarga cancelada.");
+          if (attempt < retries) await sleepBackoff(backoffMs(attempt, retryAfterSec));
         }
       }
       throw new Error(`Recurso fallido tras ${retries + 1} intentos: ${u} (${String(lastErr?.message || lastErr)})`);
@@ -518,12 +555,16 @@
 
     const doFetch = async (u, o = {}) => {
       if (beforeFetch) await beforeFetch(u);
+      // El AbortSignal del llamador se propaga a fetch: cancelar ahora sí
+      // cancela los fetch en vuelo (antes solo se comprobaba entre intentos).
+      const withSignal = signal && !o.signal ? { ...o, signal } : o;
       try {
-        return await fetchImpl(u, { credentials: "include", cache: "force-cache", ...o });
+        return await fetchImpl(u, { credentials: "include", cache: "force-cache", ...withSignal });
       } catch (e) {
+        if (signal?.aborted) throw e;
         // Petición credencial cross-origin rechazada (CDN sin CORS de
         // cookies): reintentar sin credenciales antes de rendirse.
-        return await fetchImpl(u, { credentials: "omit", cache: "no-store", ...o });
+        return await fetchImpl(u, { credentials: "omit", cache: "no-store", ...withSignal });
       }
     };
 
@@ -745,6 +786,8 @@
     let done = 0;
     let durationSeen = 0;
     let firstBytes = null;
+    let firstSeqSeen = Infinity;
+    let discontinuitySeen = false;
     let encryptedSeen = false;
     let inFlight = 0; // segmentos en descarga ahora mismo
     let ended = false; // ENDLIST visto
@@ -792,10 +835,14 @@
       buffers.set(seg.seq, buf);
       liveInits.set(seg.seq, init);
       // `firstBytes` debe salir del segmento de MENOR seq (el primero en el
-      // tiempo), no del primero que termine de descargarse: con concurrencia
-      // >1 el que ganaba la carrera era arbitrario y la detección de
-      // contenedor (fMP4 vs TS) salía distinta en ejecuciones de la misma URL.
-      if (firstBytes === null && buf.length >= 4) firstBytes = buf.slice(0, 12);
+      // tiempo), no del primero que termine: con concurrencia el ganador de
+      // la carrera es arbitrario y el contenedor salía distinto por ejecución.
+      // Se corrige cuando llega un seq menor (finish desordenado).
+      if (seg.seq < firstSeqSeen && buf.length >= 4) {
+        firstSeqSeen = seg.seq;
+        firstBytes = buf.slice(0, 12);
+      }
+      if (seg.discontinuity) discontinuitySeen = true;
       if (seg.key) encryptedSeen = true;
       bytes += buf.byteLength;
       done++;
@@ -851,7 +898,7 @@
           const res = await doFetch(playlistUrl, { cache: "no-store" });
           if (!res.ok) throw new Error(`No se pudo leer el manifiesto (HTTP ${res.status}): ${playlistUrl}`);
           const text = await res.text();
-          const media = parseMedia(text, playlistUrl);
+          const media = parseMedia(text, playlistUrl, { skipSeqs: seen });
           if (!media || !media.segments.length) {
             // Playlist sin segmentos: puede ser un vaciado transitorio del
             // servidor. Con datos ya grabados, unas rondas secas cierran la
@@ -961,6 +1008,7 @@
       bytes,
       durationSec: durationSeen,
       encrypted: encryptedSeen,
+      hasDiscontinuity: discontinuitySeen,
       live: true,
       variant,
       elapsedSec: Math.round((Date.now() - t0) / 1000),

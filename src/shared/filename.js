@@ -1,4 +1,5 @@
 // src/shared/filename.js — ÚNICA FUENTE DE VERDAD de nombres de archivo.
+/* global module, exports */
 //
 // Por qué existe este módulo: antes cada contexto derivaba el nombre por su
 // cuenta (background.js `urlBasename`, panel.js `itemName`, y el basename que

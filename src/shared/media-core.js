@@ -1,4 +1,5 @@
 // media-core.js — ÚNICA FUENTE DE VERDAD para detección y descarga de medios.
+/* global module, exports */
 // Compartido por el service worker (background.js) y el panel (panel.js).
 // No usa chrome.* : es lógica pura + fetch, invocable desde ambos contextos.
 // Expone un objeto global `OperantMedia` para compatibilidad con script tags.
@@ -122,6 +123,33 @@
     }
   }
 
+  // Lectura ACOTADA de un cuerpo: un Range ignorado por el servidor devuelve
+  // 200 con el archivo ENTERO; `res.arrayBuffer()` lo materializaba completo
+  // en RAM (un vídeo de 2 GB por un probe de 512 bytes). Se lee por stream
+  // hasta el tope y se cancela el resto.
+  async function readCapped(res, cap) {
+    if (!res.body?.getReader) {
+      const buf = new Uint8Array(await res.arrayBuffer());
+      return buf.length > cap ? buf.slice(0, cap) : buf;
+    }
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (total < cap) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const take = Math.min(value.byteLength, cap - total);
+      chunks.push(take === value.byteLength ? value : value.subarray(0, take));
+      total += take;
+      if (take < value.byteLength) break;
+    }
+    try { await reader.cancel(); } catch {}
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+    return out;
+  }
+
   // Nivel 2: GET con Range (0-511) — fallback cuando HEAD falla o es ambiguo.
   async function fetchRangeHead(url, bytes = 511) {
     const ctrl = new AbortController();
@@ -130,7 +158,7 @@
       const res = await fetch(url, { headers: { Range: `bytes=0-${bytes}` }, signal: ctrl.signal, cache: "no-store" });
       clearTimeout(timer);
       if (!res.ok && res.status !== 206 && res.status !== 200) return { ok: false, status: res.status };
-      const buf = new Uint8Array(await res.arrayBuffer());
+      const buf = await readCapped(res, Math.max(bytes, 1));
       return { ok: true, status: res.status, bytes: buf, contentType: res.headers.get("content-type") || "" };
     } catch {
       clearTimeout(timer);
@@ -336,7 +364,7 @@
       const res = await fetch(url, { signal: ctrl.signal, cache: "no-store" });
       clearTimeout(timer);
       if (!res.ok) return null;
-      const full = await res.text();
+      const full = new TextDecoder().decode(await readCapped(res, 2 * 1024 * 1024));
 
       // Base para resolver URLs relativas del manifest.
       //
@@ -506,7 +534,9 @@
           for (const m of reps) {
             const b = m[2].match(/<BaseURL>([^<]+)<\/BaseURL>/i);
             if (!b) continue;
-            videoQualities.push({ id: bandwidth || repId, label: bandwidth ? `${(Number(bandwidth) / 1e6).toFixed(1)} Mbps` : repId || "medio", url: new URL(b[1].trim(), base).href, kind: "video", initUrl: "", segments: [] });
+            const fbBw = m[1] || "";
+            const fbId = ((m[0].match(/\bid="([^"]+)"/i) || [])[1]) || fbBw || "medio";
+            videoQualities.push({ id: fbId, label: fbBw ? `${(Number(fbBw) / 1e6).toFixed(1)} Mbps` : fbId, url: new URL(b[1].trim(), base).href, kind: "video", initUrl: "", segments: [] });
           }
         }
         if (!videoQualities.length && !audioQualities.length) return null;
@@ -639,7 +669,7 @@
       if (!res.ok && res.status !== 206 && res.status !== 200) {
         return { ok: false, status: res.status, contentType: "", magic: "", total: 0, bytes: null };
       }
-      const bytes = new Uint8Array(await res.arrayBuffer());
+      const bytes = await readCapped(res, 65536);
       const total = Number(res.headers.get("content-range")?.split("/")[1] || res.headers.get("content-length") || 0);
       return {
         ok: true,
@@ -692,7 +722,7 @@
       const res = await fetch(url, { headers: { Range: "bytes=0-3145727" }, signal: ctrl.signal, cache: "no-store" });
       clearTimeout(timer);
       if (!res.ok && res.status !== 206 && res.status !== 200) return null;
-      const buf = new Uint8Array(await res.arrayBuffer());
+      const buf = await readCapped(res, 3145728);
       if (buf.length < 16) return null;
 
       // WebM/MKV (EBML): CodecID A_* / V_* como texto ASCII en los Tracks.
