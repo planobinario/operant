@@ -2685,28 +2685,262 @@ function frameFromVideoElement(v, timeoutMs = 6000) {
   });
 }
 
-// Frame de un vídeo DIRECTO (mp4/webm). Un <video src> cross-origin CONTAMINA
-// el canvas (imposible extraer el frame, con o sin host permissions). La vía
-// experta: fetch por rangos de los primeros MB (host permissions, sin CORS)
-// → blob URL del MISMO origen → canvas limpio.
+// Frame de un vídeo DIRECTO (mp4/webm/mov...). Un <video src> cross-origin
+// CONTAMINA el canvas (imposible extraer el frame, con o sin host
+// permissions). La vía experta es por rangos (host permissions, sin CORS) →
+// blob URL del MISMO origen → canvas limpio, en escalera:
+//   1. Cabeza (2MB): faststart (moov al principio) y WebM (cabecera al
+//      principio) decodifican al instante.
+//   2. MP4 NO-faststart (moov al FINAL: OBS, móviles, grabaciones — su
+//      cabeza es solo mdat sin índice y NINGÚN reproductor puede abrirlo):
+//      se trae la COLA, se localiza el box moov y se reassembla un
+//      faststart en memoria parcheando los offsets stco/co64 (+tamaño del
+//      moov reubicado). Solo se descargan cabeza+cola, cualquier tamaño.
+//   3. Captura robusta completa vía SW (Referer/cookies, ≤64MB) para casos
+//      raros (anti-hotlink que rechaza rangos, contenedores exóticos).
+// Los formatos que Chrome no decodifica (AVI/WMV/FLV/MKV) quedan sin
+// preview por imposibilidad del navegador, igual que su hover-player.
+
+// Lee un rango [start,end] con tope real de memoria: si el servidor ignora
+// Range (200 + cuerpo completo), se lee solo hasta `want` y se cancela el
+// resto — un MP4 de 2GB que ignora Range no se materializa entero.
+async function fetchRangeSlice(src, start, end) {
+  try {
+    const res = await fetch(src, {
+      headers: { Range: `bytes=${start}-${end}` },
+      credentials: "include",
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok && res.status !== 206) return null;
+    let total = null;
+    const cr = res.headers.get("content-range");
+    const m = cr && /bytes \d+-\d+\/(\d+)/.exec(cr);
+    if (m) total = Number(m[1]);
+    else if (res.status === 200) {
+      const cl = res.headers.get("content-length");
+      if (cl) total = Number(cl);
+    }
+    const want = end - start + 1;
+    let bytes;
+    if (res.status === 200 && total !== null && total > want && res.body) {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let got = 0;
+      while (got < want) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        got += value.length;
+      }
+      try { await reader.cancel(); } catch { /* ya cortado */ }
+      bytes = new Uint8Array(got);
+      let off = 0;
+      for (const c of chunks) { bytes.set(c, off); off += c.length; }
+    } else {
+      bytes = new Uint8Array(await res.arrayBuffer());
+      if (res.status === 200 && bytes.length > want) bytes = bytes.subarray(start, end + 1);
+    }
+    return bytes.length ? { bytes, total } : null;
+  } catch {
+    return null;
+  }
+}
+
+function mimeForVideoUrl(src) {
+  if (/\.webm($|[?#])/i.test(src)) return "video/webm";
+  if (/\.(mp4|m4v|mov|3gp)($|[?#])/i.test(src)) return "video/mp4";
+  return "";
+}
+
+// Primer frame desde un blob local: elemento montado (oculto) + play() —
+// el camino que ya demostró llegar siempre a loadeddata en la vía HLS.
+async function frameFromVideoBlob(blob) {
+  const localUrl = URL.createObjectURL(blob);
+  const v = document.createElement("video");
+  v.muted = true;
+  v.playsInline = true;
+  v.preload = "auto";
+  v.style.cssText = "position:absolute;width:1px;height:1px;opacity:0;pointer-events:none";
+  document.documentElement.appendChild(v);
+  v.src = localUrl;
+  try { v.play().catch(() => {}); } catch { /* frameFromVideoElement cubre el resto */ }
+  try {
+    return await frameFromVideoElement(v, 6000);
+  } finally {
+    try { v.remove(); } catch { /* ya fuera */ }
+    setTimeout(() => URL.revokeObjectURL(localUrl), 10000);
+  }
+}
+
+// --- Utilidades de boxes ISO-BMFF (mp4/mov) para la reubicación faststart ---
+function u32be(b, o) {
+  return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+}
+function boxTypeAt(b, o) {
+  return String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+}
+function topLevelBoxes(bytes) {
+  const out = [];
+  let off = 0;
+  while (off + 8 <= bytes.length) {
+    let size = u32be(bytes, off);
+    const type = boxTypeAt(bytes, off + 4);
+    let header = 8;
+    if (size === 1) {
+      if (off + 16 > bytes.length) break;
+      size = Number(BigInt(u32be(bytes, off + 8)) * 4294967296n + BigInt(u32be(bytes, off + 12)));
+      header = 16;
+    } else if (size === 0) {
+      size = bytes.length - off;
+    }
+    if (size < header) break;
+    out.push({ type, start: off, size, header });
+    off += size;
+  }
+  return out;
+}
+
+// Parchea in-place los offsets de chunk (stco/co64) de un moov: al mover el
+// moov DELANTE del mdat, todo lo referenciado se desplaza +delta bytes.
+function patchChunkOffsets(moovBytes, delta) {
+  const CONTAINERS = new Set(["moov", "trak", "mdia", "minf", "stbl", "edts", "dinf", "mvex", "moof", "traf"]);
+  const dv = new DataView(moovBytes.buffer, moovBytes.byteOffset, moovBytes.byteLength);
+  const walk = (start, end) => {
+    let off = start;
+    while (off + 8 <= end) {
+      let size = u32be(moovBytes, off);
+      const type = boxTypeAt(moovBytes, off + 4);
+      let header = 8;
+      if (size === 1) {
+        if (off + 16 > end) break;
+        size = Number(dv.getBigUint64(off + 8));
+        header = 16;
+      } else if (size === 0) {
+        size = end - off;
+      }
+      if (size < header) break;
+      const payload = off + header;
+      const boxEnd = Math.min(off + size, end);
+      if (type === "stco") {
+        const count = u32be(moovBytes, payload + 4);
+        for (let i = 0; i < count; i++) {
+          const p = payload + 8 + i * 4;
+          if (p + 4 > boxEnd) break;
+          dv.setUint32(p, (dv.getUint32(p) + delta) >>> 0);
+        }
+      } else if (type === "co64") {
+        const count = u32be(moovBytes, payload + 4);
+        for (let i = 0; i < count; i++) {
+          const p = payload + 8 + i * 8;
+          if (p + 8 > boxEnd) break;
+          dv.setBigUint64(p, dv.getBigUint64(p) + BigInt(delta));
+        }
+      } else if (CONTAINERS.has(type)) {
+        walk(payload, boxEnd);
+      }
+      off += size;
+    }
+  };
+  walk(0, moovBytes.length);
+}
+
+// Localiza el box moov dentro de una ventana de cola: firma "moov" con
+// tamaño plausible que termina en EOF (el moov de un no-faststart es el
+// último box) o seguido de otro box bien formado.
+function findMoovInTail(tailBytes, tailStart, total) {
+  let best = null;
+  for (let i = 4; i + 4 <= tailBytes.length; i++) {
+    if (boxTypeAt(tailBytes, i) !== "moov") continue;
+    const relStart = i - 4;
+    const size = u32be(tailBytes, relStart);
+    if (size < 8) continue;
+    const absStart = tailStart + relStart;
+    const absEnd = absStart + size;
+    if (absEnd === total) {
+      best = { start: absStart, size, relStart };
+    } else if (absEnd < total && relStart + size + 8 <= tailBytes.length) {
+      const nt = boxTypeAt(tailBytes, relStart + size + 4);
+      if (/^[\x20-\x7e]{4}$/.test(nt) && u32be(tailBytes, relStart + size) >= 8) {
+        best = { start: absStart, size, relStart };
+      }
+    }
+  }
+  return best;
+}
+
+// Tier 2: reassembla un faststart jugable desde cabeza+cola y extrae frame.
+async function frameViaMoovRelocation(src, head) {
+  const bytes = head.bytes;
+  if (bytes.length < 8 || boxTypeAt(bytes, 4) !== "ftyp") return null;
+  const boxes = topLevelBoxes(bytes);
+  if (boxes.some((b) => b.type === "moov")) return null; // ya era faststart: no es este tier
+  const mdat = boxes.find((b) => b.type === "mdat");
+  if (!mdat) return null;
+  let total = head.total;
+  if (!total) {
+    const probe = await fetchRangeSlice(src, 0, 0);
+    if (probe?.total) total = probe.total;
+  }
+  if (!total || total <= bytes.length) return null;
+  const TAIL_BYTES = 4 * 1024 * 1024;
+  const tailStart = Math.max(0, total - TAIL_BYTES);
+  const tail = await fetchRangeSlice(src, tailStart, total - 1);
+  if (!tail) return null;
+  const moovInfo = findMoovInTail(tail.bytes, tailStart, total);
+  if (!moovInfo) return null;
+  let moovBytes;
+  if (moovInfo.relStart !== undefined && moovInfo.start >= tailStart) {
+    moovBytes = tail.bytes.subarray(moovInfo.relStart, moovInfo.relStart + moovInfo.size);
+    if (moovBytes.length < moovInfo.size) return null;
+  } else {
+    if (moovInfo.size > 16 * 1024 * 1024) return null;
+    const m = await fetchRangeSlice(src, moovInfo.start, moovInfo.start + moovInfo.size - 1);
+    if (!m || m.bytes.length < moovInfo.size) return null;
+    moovBytes = m.bytes.subarray(0, moovInfo.size);
+  }
+  patchChunkOffsets(moovBytes, moovInfo.size);
+  // Cabecera mdat recompuesta con el tamaño REAL incluido (solo la cabeza
+  // de datos: para el primer frame bastan los primeros GOPs).
+  const mdatDataStart = mdat.start + mdat.header;
+  const mdatHeadData = bytes.subarray(mdatDataStart);
+  const mdatHeader = Uint8Array.from(bytes.subarray(mdat.start, mdatDataStart));
+  const newMdatSize = mdat.header + mdatHeadData.length;
+  const dv = new DataView(mdatHeader.buffer);
+  if (mdat.header === 16) {
+    dv.setBigUint64(8, BigInt(newMdatSize));
+  } else {
+    dv.setUint32(0, newMdatSize);
+  }
+  const prefix = bytes.subarray(0, mdat.start);
+  const blob = new Blob([prefix, moovBytes, mdatHeader, mdatHeadData], { type: "video/mp4" });
+  return await frameFromVideoBlob(blob);
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve) => {
+    const r = new FileReader();
+    r.onload = () => resolve(typeof r.result === "string" ? r.result : null);
+    r.onerror = () => resolve(null);
+    r.readAsDataURL(blob);
+  });
+}
+
 async function videoFirstFrame(src) {
   try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 10000);
-    const res = await fetch(src, {
-      headers: { Range: "bytes=0-2097151" }, // 2MB: moov + primeros GOPs (faststart)
-      cache: "force-cache",
-      signal: ctrl.signal,
-    });
-    clearTimeout(t);
-    if (!res.ok && res.status !== 206) return null;
-    const blob = await res.blob();
-    if (blob.size < 1024) return null;
-    const localUrl = URL.createObjectURL(blob);
+    const head = await fetchRangeSlice(src, 0, 2097151);
+    if (head && head.bytes.length >= 1024) {
+      const f1 = await frameFromVideoBlob(new Blob([head.bytes], { type: mimeForVideoUrl(src) }));
+      if (f1) return f1;
+      const f2 = await frameViaMoovRelocation(src, head);
+      if (f2) return f2;
+    }
+    // Tier 3: cadena robusta completa (Referer vía DNR + bytes vía SW).
     try {
-      return await frameFromVideoElement(Object.assign(document.createElement("video"), { muted: true, playsInline: true, preload: "auto", src: localUrl }));
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(localUrl), 10000);
+      const { blob } = await captureItemFrame({ url: src, type: "video" }, null, "image/jpeg");
+      return await blobToDataUrl(blob);
+    } catch {
+      return null;
     }
   } catch {
     return null;
