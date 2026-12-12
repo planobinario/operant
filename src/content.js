@@ -1742,10 +1742,16 @@ function overlayIcon(name) {
 const SEARCH_ENGINES = [
   { name: "Google Lens", url: (u) => `https://lens.google.com/uploadbyurl?url=${encodeURIComponent(u)}` },
   { name: "Yandex", url: (u) => `https://yandex.com/images/search?rpt=imageview&url=${encodeURIComponent(u)}` },
-  { name: "SauceNAO", url: (u) => `https://saucenao.com/search.php?url=${encodeURIComponent(u)}` },
   { name: "TinEye", url: (u) => `https://tineye.com/search?url=${encodeURIComponent(u)}` },
-  { name: "trace.moe", url: (u) => `https://trace.moe/?url=${encodeURIComponent(u)}` },
   { name: "IQDB", url: (u) => `https://iqdb.org/?url=${encodeURIComponent(u)}` },
+  { name: "trace.moe", url: (u) => `https://trace.moe/?url=${encodeURIComponent(u)}` },
+  // SauceNAO al final y etiquetado: es el buscador de FUENTES de anime (su
+  // índice es de anime, incluido contenido adulto). Sin etiquetar, entre
+  // buscadores generales, un usuario que busca el origen de un fotograma
+  // "normal" puede acabar en resultados explícitos por sorpresa — mala
+  // imagen para una herramienta generalista y ruido en revisión de tienda.
+  // trace.moe cubre el mismo nicho (escena de anime) con presentación limpia.
+  { name: "SauceNAO (anime)", url: (u) => `https://saucenao.com/search.php?url=${encodeURIComponent(u)}` },
 ];
 
 function openSearchEngine(engine, imageUrl) {

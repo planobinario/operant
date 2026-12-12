@@ -124,8 +124,10 @@ separada:
 - El servicio de búsqueda recibe, lógicamente, la imagen o su URL. Eso es lo que
   pides al usar la función.
 
-Motores de búsqueda inversa disponibles: **Google Lens, Yandex, SauceNAO,
-TinEye, IQDB y trace.moe**. Cada uno recibe la URL de la imagen.
+Motores de búsqueda inversa disponibles: **Google Lens, Yandex, TinEye,
+IQDB, trace.moe y SauceNAO (anime)**. Cada uno recibe la URL de la imagen.
+SauceNAO es un buscador de fuentes de anime: su índice incluye contenido
+adulto, por eso va el último y etiquetado como «anime».
 
 **Si no quieres que nada salga de tu equipo, no uses esta función.** El resto de
 Operant no envía contenido.
