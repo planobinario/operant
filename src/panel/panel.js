@@ -1800,7 +1800,7 @@ function freezeVideoToPoster(item, v, stageElHint) {
     const c = document.createElement("canvas");
     c.width = v.videoWidth;
     c.height = v.videoHeight;
-    c.getContext("2d").drawImage(v, 0, 0);
+    c.getContext("2d", { willReadFrequently: true }).drawImage(v, 0, 0);
     if (canvasIsBlank(c)) return false;
     item.thumb = c.toDataURL("image/jpeg", 0.72);
     item.w = v.videoWidth;
@@ -1884,6 +1884,10 @@ function setupVideoHover(card, thumb, item) {
 // salir como poster — la preview existe SIEMPRE, hover o no.
 const hlsThumbState = { queue: [], active: 0, max: 6, attempts: new Map() };
 const HLS_THUMB_MAX_ATTEMPTS = 4;
+// Si los 4 intentos fallan (p. ej. bajo carga de 60 streams, con timeouts de
+// 4-8s por intento), la card NO queda en placeholder para siempre: transcurrido
+// el cooldown se concede un presupuesto nuevo de intentos en el proximo render.
+const HLS_THUMB_RETRY_COOLDOWN_MS = 30000;
 // Con el panel oculto (pestaña/panel en segundo plano), los decoders rinden
 // peor y quemar intentos ahí dejaba cards sin póster para siempre: se difiere
 // la cola a cuando el documento vuelve a ser visible (sin consumir intento).
@@ -1895,9 +1899,16 @@ try {
 
 function enqueueHlsThumb(item, stage) {
   if (!stage || item.thumb) return;
-  const attempts = hlsThumbState.attempts.get(item.url) || 0;
-  if (attempts >= HLS_THUMB_MAX_ATTEMPTS) return;
-  hlsThumbState.attempts.set(item.url, attempts + 1);
+  const now = Date.now();
+  let rec = hlsThumbState.attempts.get(item.url);
+  if (rec && rec.n >= HLS_THUMB_MAX_ATTEMPTS) {
+    if (now - rec.last < HLS_THUMB_RETRY_COOLDOWN_MS) return;
+    rec = { n: 0, last: now }; // cooldown cumplido: presupuesto fresco
+  }
+  if (!rec) rec = { n: 0, last: now };
+  rec.n += 1;
+  rec.last = now;
+  hlsThumbState.attempts.set(item.url, rec);
   hlsThumbState.queue.push({ item, stage });
   schedulePumpHlsThumbs();
 }
@@ -1972,13 +1983,40 @@ function paintPoster(stageEl, item) {
   }
 }
 
+// Descarga acotada con timeout: si hay rango (BYTERANGE) pide solo ese trozo
+// con Range; si el servidor lo ignora (200 en vez de 206) recorta localmente.
+// Sin esto, un stream fMP4 de un único fichero con rangos descargaba el
+// fichero ENTERO dos veces por póster (init + segmento = mismo fichero):
+// 3.4MB x item en vez de ~366KB, y con 60 items la cola se ahogaba.
+async function fetchBytesOp(url, range, timeoutMs) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => { try { ctl.abort(); } catch {} }, timeoutMs || 6000);
+  try {
+    const opts = { credentials: "include", cache: "no-store", signal: ctl.signal };
+    if (range) opts.headers = { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` };
+    const res = await fetch(url, opts);
+    if (!res.ok) return null;
+    let buf = new Uint8Array(await res.arrayBuffer());
+    if (range && res.status === 200) {
+      buf = buf.subarray(range.offset, range.offset + range.length); // Range ignorado: recorte local
+    } else if (range && buf.length > range.length) {
+      buf = buf.subarray(0, range.length);
+    }
+    return buf;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Vía primaria del poster m3u8 SIN hls.js headless: init + PRIMER segmento
 // de la variante vídeo, concatenados → fragmento fMP4 decodificable en un
 // blob local (mismo principio que el motor de descarga). Ligero (solo el
 // primer trozo) y determinista. Devuelve { dataUrl, w, h } | null.
 async function captureHlsFrameViaSegments(item) {
   try {
-    const res = await fetch(item.url, { credentials: "include", cache: "no-store" });
+    const res = await fetch(item.url, { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(6000) });
     if (!res.ok) return null;
     const text = await res.text();
     if (!text.includes("#EXTM3U")) return null;
@@ -1990,7 +2028,7 @@ async function captureHlsFrameViaSegments(item) {
       const vids = (m?.segments || []).filter((s) => !s.audioOnly && s.url);
       if (!vids.length) return null;
       const best = vids.reduce((a, b) => (Number(b.id) > Number(a.id) ? b : a));
-      const res2 = await fetch(best.url, { credentials: "include", cache: "no-store" });
+      const res2 = await fetch(best.url, { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(6000) });
       if (!res2.ok) return null;
       playlistText = await res2.text();
       playlistUrl = best.url;
@@ -2003,26 +2041,37 @@ async function captureHlsFrameViaSegments(item) {
         return null;
       }
     };
-    const mapUri = (playlistText.match(/#EXT-X-MAP:URI="([^"]+)"/i) || [])[1];
+    const mapMatch = playlistText.match(/#EXT-X-MAP:URI="([^"]+)"(?:,BYTERANGE="(\d+)@(\d+)")?/i);
+    const mapUri = mapMatch ? mapMatch[1] : null;
+    const mapRange = mapMatch && mapMatch[2] != null ? { length: Number(mapMatch[2]), offset: Number(mapMatch[3] || 0) } : null;
     const initUrl = mapUri ? abs(mapUri) : null;
     let firstSeg = null;
+    let firstSegRange = null;
+    let pendingRange = null;
+    const prevEnd = mapRange ? mapRange.offset + mapRange.length : 0;
     for (const l of playlistText.split(/\r?\n/)) {
       const t = l.trim();
+      const br = t.match(/^#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?/i);
+      if (br) {
+        pendingRange = { length: Number(br[1]), offset: br[2] != null ? Number(br[2]) : prevEnd };
+        continue;
+      }
       if (t && !t.startsWith("#")) {
         firstSeg = abs(t);
+        firstSegRange = pendingRange;
         break;
       }
     }
     if (!firstSeg) return null;
     const parts = [];
     if (initUrl) {
-      const ri = await fetch(initUrl, { credentials: "include", cache: "no-store" });
-      if (!ri.ok) return null;
-      parts.push(new Uint8Array(await ri.arrayBuffer()));
+      const initBytes = await fetchBytesOp(initUrl, mapRange);
+      if (!initBytes) return null;
+      parts.push(initBytes);
     }
-    const rs = await fetch(firstSeg, { credentials: "include", cache: "no-store" });
-    if (!rs.ok) return null;
-    parts.push(new Uint8Array(await rs.arrayBuffer()));
+    const segBytes = await fetchBytesOp(firstSeg, firstSegRange);
+    if (!segBytes) return null;
+    parts.push(segBytes);
     const blob = new Blob(parts, { type: initUrl ? "video/mp4" : "video/mp2t" });
     const localUrl = URL.createObjectURL(blob);
     const v = document.createElement("video");
@@ -2117,12 +2166,14 @@ function captureHlsFrame(item) {
   return new Promise((resolve) => {
     let settled = false;
     let failures = 0;
-    const engineRun = captureHlsFrameViaEngine(item);
+    let engineRun = null;
+    let engineTimer = null;
     const finishWith = (frame) => {
       if (settled) return;
       if (frame) {
         settled = true;
-        try { engineRun.cancel(); } catch {}
+        if (engineTimer) clearTimeout(engineTimer);
+        try { engineRun?.cancel(); } catch {}
         resolve(frame);
         return;
       }
@@ -2132,7 +2183,16 @@ function captureHlsFrame(item) {
       }
     };
     captureHlsFrameViaSegments(item).then(finishWith, () => finishWith(null));
-    engineRun.promise.then(finishWith, () => finishWith(null));
+    // El engine (hls.js/dash.js) descarga el stream ENTERO por MSE: arrancarlo
+    // siempre en paralelo duplicaba el trafico de cada poster (medido con 60
+    // streams simultaneos: la cola se ahogaba y los intentos se quemaban). La via
+    // por segmentos acierta en <<1.2s en el caso comun; el engine queda como
+    // rescate (AES, variantes raras) arrancando solo si hace falta.
+    engineTimer = setTimeout(() => {
+      if (settled) return;
+      engineRun = captureHlsFrameViaEngine(item);
+      engineRun.promise.then(finishWith, () => finishWith(null));
+    }, 1200);
   });
 }
 
@@ -2292,7 +2352,7 @@ function showScanProgress(done, total, phase, found) {
 // esta validación, los posters salen negros.
 function canvasIsBlank(canvas) {
   try {
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const w = canvas.width;
     const h = canvas.height;
     const stepX = Math.max(1, Math.floor(w / 12));
@@ -2354,7 +2414,7 @@ function frameFromVideoElement(v, timeoutMs = 6000) {
         const c = document.createElement("canvas");
         c.width = w;
         c.height = h;
-        c.getContext("2d").drawImage(v, 0, 0, w, h);
+        c.getContext("2d", { willReadFrequently: true }).drawImage(v, 0, 0, w, h);
         if (!canvasIsBlank(c)) return finish(c.toDataURL("image/jpeg", 0.72));
         // Frame en blanco: avanzar y recapturar (una vez).
         if (!v._seekedForFrame) {
@@ -2367,7 +2427,7 @@ function frameFromVideoElement(v, timeoutMs = 6000) {
                 const c2 = document.createElement("canvas");
                 c2.width = v.videoWidth;
                 c2.height = v.videoHeight;
-                c2.getContext("2d").drawImage(v, 0, 0, v.videoWidth, v.videoHeight);
+                c2.getContext("2d", { willReadFrequently: true }).drawImage(v, 0, 0, v.videoWidth, v.videoHeight);
                 finish(canvasIsBlank(c2) ? null : c2.toDataURL("image/jpeg", 0.72));
               } catch {
                 finish(null);
