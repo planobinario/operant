@@ -144,6 +144,18 @@ const fDomain = document.getElementById("fDomain");
 const fMinW = document.getElementById("fMinW");
 const fMinH = document.getElementById("fMinH");
 const fNamePattern = document.getElementById("fNamePattern");
+const fMaxSize = document.getElementById("fMaxSize");
+const fOrient = document.getElementById("fOrient");
+const fMaxW = document.getElementById("fMaxW");
+const fMaxH = document.getElementById("fMaxH");
+const fDurMin = document.getElementById("fDurMin");
+const fDurMax = document.getElementById("fDurMax");
+const fSource = document.getElementById("fSource");
+const chkColor = document.getElementById("chkColor");
+const fColor = document.getElementById("fColor");
+const fColorTol = document.getElementById("fColorTol");
+const colorTolVal = document.getElementById("colorTolVal");
+const colorStatus = document.getElementById("colorStatus");
 const fLang = document.getElementById("fLang");
 const btnPickDir = document.getElementById("btnPickDir");
 const btnClearFsDir = document.getElementById("btnClearFsDir");
@@ -168,6 +180,7 @@ const lbZoomIn = document.getElementById("lbZoomIn");
 const lbZoomOut = document.getElementById("lbZoomOut");
 const lbZoomVal = document.getElementById("lbZoomVal");
 const lbReset = document.getElementById("lbReset");
+const lbFit = document.getElementById("lbFit");
 const lbDownload = document.getElementById("lbDownload");
 const lbOpen = document.getElementById("lbOpen");
 const lbClose = document.getElementById("lbClose");
@@ -223,6 +236,16 @@ const viewPrefs = {
   fDomain: "",
   fMinW: "0",
   fMinH: "0",
+  fMaxSize: "0",
+  fOrient: "",
+  fMaxW: "0",
+  fMaxH: "0",
+  fDurMin: "0",
+  fDurMax: "0",
+  fSource: "",
+  colorEnabled: false,
+  colorHex: "#ff0000",
+  colorTol: 30,
   namePattern: "",
   lang: "auto",
   // Interacción de descarga en las cards: "click" (hover revela, click ejecuta,
@@ -451,6 +474,119 @@ function previewTier(it, includeSmall = true) {
   return 0;
 }
 
+// --- Filtro por color dominante ---
+// Muestra = color MEDIO del item (poster ya capturado o captura robusta de
+// captureItemFrame). Se analiza en segundo plano con concurrencia acotada y
+// caché en memoria (null = intentado sin muestra: el predicado nunca excluye
+// lo desconocido, igual que tamaño/dimensiones). Al completarse cada muestra
+// se re-renderiza (coalescido por frame): la lista se refina progresivamente.
+const colorCache = new Map();
+const colorInflight = new Set();
+const colorQueue = [];
+let colorActive = 0;
+const COLOR_MAX_CONCURRENT = 3;
+const COLOR_CACHE_MAX = 600;
+let colorRenderPending = false;
+
+function parseHexColor(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ""));
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function avgFromDrawable(el) {
+  const c = document.createElement("canvas");
+  c.width = 16;
+  c.height = 16;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(el, 0, 0, 16, 16);
+  const d = ctx.getImageData(0, 0, 16, 16).data;
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 128) continue;
+    r += d[i]; g += d[i + 1]; b += d[i + 2]; n++;
+  }
+  if (!n) return null;
+  return [Math.round(r / n), Math.round(g / n), Math.round(b / n)];
+}
+
+async function sampleItemAvgColor(item) {
+  // Vía 1: el póster ya capturado (dataUrl limpio, sin red).
+  if (item.thumb) {
+    try {
+      const img = new Image();
+      img.src = item.thumb;
+      await img.decode();
+      const r = avgFromDrawable(img);
+      if (r) return r;
+    } catch { /* siguiente vía */ }
+  }
+  // Vía 2: cadena robusta existente (elemento en card / URL directa / bytes vía SW).
+  try {
+    const { blob } = await captureItemFrame(item, state.cardEls.get(item.url) || null, "image/jpeg");
+    const bmp = await createImageBitmap(blob);
+    try {
+      return avgFromDrawable(bmp);
+    } finally {
+      try { bmp.close?.(); } catch { /* ya cerrado */ }
+    }
+  } catch {
+    return null;
+  }
+}
+
+function scheduleColorAnalysis(items) {
+  let added = false;
+  for (const it of items) {
+    if (it.type !== "image" && it.type !== "video") continue;
+    if (colorCache.has(it.url) || colorInflight.has(it.url)) continue;
+    colorInflight.add(it.url);
+    colorQueue.push(it);
+    added = true;
+  }
+  if (added || colorQueue.length || colorActive) pumpColorQueue();
+}
+
+function pumpColorQueue() {
+  while (colorActive < COLOR_MAX_CONCURRENT && colorQueue.length) {
+    const it = colorQueue.shift();
+    colorActive++;
+    sampleItemAvgColor(it)
+      .then((avg) => {
+        colorCache.set(it.url, avg);
+        while (colorCache.size > COLOR_CACHE_MAX) colorCache.delete(colorCache.keys().next().value);
+      })
+      .catch(() => { colorCache.set(it.url, null); })
+      .finally(() => {
+        colorActive--;
+        colorInflight.delete(it.url);
+        updateColorStatus();
+        pumpColorQueue();
+        if (!colorRenderPending) {
+          colorRenderPending = true;
+          requestAnimationFrame(() => {
+            colorRenderPending = false;
+            if (chkColor.checked) render();
+          });
+        }
+      });
+  }
+  updateColorStatus();
+}
+
+function updateColorStatus() {
+  if (!colorStatus) return;
+  const pending = colorQueue.length + colorActive;
+  if (pending > 0 && chkColor.checked) {
+    colorStatus.hidden = false;
+    colorStatus.textContent = t("color_analyzing", { n: pending });
+  } else {
+    colorStatus.hidden = true;
+  }
+}
+
 function sortedItems() {
   const q = search.value.trim().toLowerCase();
   const minKb = Number(fMinSize.value || 0) || 0;
@@ -463,11 +599,21 @@ function sortedItems() {
     tab: state.tab,
     q,
     minKb,
+    maxKb: Number(fMaxSize.value || 0) || 0,
     minW,
+    maxW: Number(fMaxW.value || 0) || 0,
     minH,
+    maxH: Number(fMaxH.value || 0) || 0,
     ext,
     domain,
     hideSmall: viewPrefs.hideSmall,
+    orient: fOrient.value || "",
+    source: fSource.value || "",
+    durMin: Number(fDurMin.value || 0) || 0,
+    durMax: Number(fDurMax.value || 0) || 0,
+    color: chkColor.checked ? parseHexColor(fColor.value) : null,
+    colorTolAbs: Math.round(((Number(fColorTol.value) || 30) / 100) * 255),
+    colorOf: (it) => colorCache.get(it.url) || null,
     nameOf: itemName,
   };
   const list = state.items.filter((it) => itemPassesFilters(it, filterCtx));
@@ -535,6 +681,14 @@ function hasActiveFilters() {
       (Number(fMinSize.value || 0) || 0) > 0 ||
       (Number(fMinW.value || 0) || 0) > 0 ||
       (Number(fMinH.value || 0) || 0) > 0 ||
+      (Number(fMaxSize.value || 0) || 0) > 0 ||
+      (Number(fMaxW.value || 0) || 0) > 0 ||
+      (Number(fMaxH.value || 0) || 0) > 0 ||
+      fOrient.value !== "" ||
+      fSource.value !== "" ||
+      (Number(fDurMin.value || 0) || 0) > 0 ||
+      (Number(fDurMax.value || 0) || 0) > 0 ||
+      chkColor.checked ||
       viewPrefs.hideSmall
   );
 }
@@ -1034,6 +1188,9 @@ function render(opts = {}) {
 
   const visible = sortedItems();
   lastFiltered = visible;
+  // Filtro de color: analizar en segundo plano los items aun sin muestra
+  // (los ya analizados se refiltran solos al completar — ver pumpColorQueue).
+  if (chkColor.checked) scheduleColorAnalysis(visible);
   // Snapshot ÚNICO para todo el ciclo de render (chunks incluidos): el
   // observer de scroll re-renderizaba contra un sortedItems() recién calculado
   // — si state.items cambió entre chunks, mezclaba dos listas distintas
@@ -1543,6 +1700,13 @@ function renderListCard(item, index) {
         const nw = img.naturalWidth;
         const nh = img.naturalHeight;
         if (!nw || !nh) return;
+        // Solo adoptar las medidas si lo cargado es la URL PRIMARIA (o no se
+        // conocian): si el <img> cayo al thumb de fallback, su tamaño es el
+        // del thumb (reescalado) y pisaria las dimensiones reales del item,
+        // corrompiendo filtros dimensionales y el badge.
+        let esPrimaria = false;
+        try { esPrimaria = new URL(img.src).href === new URL(item.url, location.href).href; } catch {}
+        if (!esPrimaria && item.w) return;
         // Fijar el ratio REAL en el stage: sin has-ratio, una imagen pequeña
         // se renderiza a su tamaño intrínseco (1×1 → 1px) en vez de al ancho
         // del panel. Es el mismo trato que la rama de vídeo ya daba.
@@ -1675,8 +1839,14 @@ function setupImageHover(card, thumb, item) {
       // 2. Si el thumbnail ya está en el DOM, verificar dimensiones reales
       const thumbImg = thumb.querySelector("img");
       if (thumbImg && thumbImg.naturalWidth > 0 && thumbImg.naturalHeight > 0) {
-        item.w = thumbImg.naturalWidth;
-        item.h = thumbImg.naturalHeight;
+        // Idem que en el stage: si el <img> esta en fallback al thumb, sus
+        // dimensiones son las del thumb y no deben pisar las reales.
+        let esPrimaria = false;
+        try { esPrimaria = new URL(thumbImg.src).href === new URL(item.url, location.href).href; } catch {}
+        if (esPrimaria || !item.w) {
+          item.w = thumbImg.naturalWidth;
+          item.h = thumbImg.naturalHeight;
+        }
         // Umbral estricto: descartar iconos, avatares y elementos < 140px
         if (item.w < 140 || item.h < 140) return;
         // Si la imagen es menor o igual al thumbnail en pantalla, no tiene sentido ampliar
@@ -2497,6 +2667,19 @@ function applyLbZoom() {
   lbZoomVal.textContent = `${Math.round(lbZoom * 100)}%`;
 }
 
+// Ajustar al ancho del escenario (en el panel lateral: el ancho del sidebar).
+// El ancho mostrado a zoom 1 es rect/zoom (el transform no altera el layout
+// que fija max-width/max-height por CSS), así que el zoom de ajuste es
+// stageW / anchoMostrado. Para imágenes altas limita el alto: el escenario
+// tiene overflow:auto y el transform se centra (comportamiento clásico de
+// "fit width" en visores).
+function lbFitWidth() {
+  const shownW = lbImg.getBoundingClientRect().width / (lbZoom || 1);
+  if (!shownW || !lbStage.clientWidth) return;
+  lbZoom = lbStage.clientWidth / shownW;
+  applyLbZoom();
+}
+
 function showLbErr(text) {
   lbErr.hidden = false;
   lbErr.textContent = text;
@@ -2563,6 +2746,13 @@ lightboxDialog.addEventListener("keydown", (e) => {
   } else if (e.key === "ArrowRight") {
     lbNav(1);
     e.preventDefault();
+  } else if (e.key === "f" || e.key === "F") {
+    lbFitWidth();
+    e.preventDefault();
+  } else if (e.key === "0") {
+    lbZoom = 1;
+    applyLbZoom();
+    e.preventDefault();
   }
 });
 
@@ -2588,6 +2778,7 @@ lbReset.addEventListener("click", () => {
   lbZoom = 1;
   applyLbZoom();
 });
+lbFit.addEventListener("click", lbFitWidth);
 lbClose.addEventListener("click", () => lightboxDialog.close());
 lightboxDialog.addEventListener("cancel", () => lightboxDialog.close());
 lbStage.addEventListener("wheel", (e) => {
@@ -2963,6 +3154,16 @@ function clearFilters() {
   fDomain.value = "";
   fMinW.value = "0";
   fMinH.value = "0";
+  fMaxSize.value = "0";
+  fOrient.value = "";
+  fMaxW.value = "0";
+  fMaxH.value = "0";
+  fDurMin.value = "0";
+  fDurMax.value = "0";
+  fSource.value = "";
+  chkColor.checked = false;
+  viewPrefs.colorEnabled = false;
+  if (colorStatus) colorStatus.hidden = true;
   viewPrefs.hideSmall = false;
   chkHideSmall.checked = false;
   saveViewPrefs();
@@ -2980,6 +3181,16 @@ async function saveViewPrefs() {
   viewPrefs.fDomain = fDomain.value;
   viewPrefs.fMinW = fMinW.value;
   viewPrefs.fMinH = fMinH.value;
+  viewPrefs.fMaxSize = fMaxSize.value;
+  viewPrefs.fOrient = fOrient.value;
+  viewPrefs.fMaxW = fMaxW.value;
+  viewPrefs.fMaxH = fMaxH.value;
+  viewPrefs.fDurMin = fDurMin.value;
+  viewPrefs.fDurMax = fDurMax.value;
+  viewPrefs.fSource = fSource.value;
+  viewPrefs.colorEnabled = chkColor.checked;
+  viewPrefs.colorHex = fColor.value;
+  viewPrefs.colorTol = Number(fColorTol.value) || 30;
   viewPrefs.namePattern = fNamePattern.value;
   viewPrefs.lang = fLang.value;
   try {
@@ -3011,6 +3222,17 @@ async function loadViewPrefs() {
   fDomain.value = viewPrefs.fDomain || "";
   fMinW.value = viewPrefs.fMinW || "0";
   fMinH.value = viewPrefs.fMinH || "0";
+  fMaxSize.value = viewPrefs.fMaxSize || "0";
+  fOrient.value = viewPrefs.fOrient || "";
+  fMaxW.value = viewPrefs.fMaxW || "0";
+  fMaxH.value = viewPrefs.fMaxH || "0";
+  fDurMin.value = viewPrefs.fDurMin || "0";
+  fDurMax.value = viewPrefs.fDurMax || "0";
+  fSource.value = viewPrefs.fSource || "";
+  chkColor.checked = !!viewPrefs.colorEnabled;
+  fColor.value = viewPrefs.colorHex || "#ff0000";
+  fColorTol.value = String(viewPrefs.colorTol ?? 30);
+  colorTolVal.textContent = `${fColorTol.value}%`;
   fNamePattern.value = viewPrefs.namePattern || "";
   fLang.value = viewPrefs.lang || "auto";
   applyLang(viewPrefs.lang);
@@ -5726,7 +5948,17 @@ btnYtdl.addEventListener("click", () => {
 });
 btnYtdl.hidden = true;
 
-for (const el of [search, fMinSize, fExt, fDomain, fMinW, fMinH, fNamePattern]) {
+fColorTol.addEventListener("input", () => {
+  colorTolVal.textContent = `${fColorTol.value}%`;
+  viewPrefs.colorTol = Number(fColorTol.value) || 30;
+  clearTimeout(fColorTol._t);
+  fColorTol._t = setTimeout(() => {
+    saveViewPrefs();
+    render();
+  }, 80);
+});
+
+for (const el of [search, fMinSize, fExt, fDomain, fMinW, fMinH, fNamePattern, fMaxSize, fOrient, fMaxW, fMaxH, fDurMin, fDurMax, fSource, chkColor, fColor]) {
   el.addEventListener("input", () => {
     clearTimeout(render._t);
     render._t = setTimeout(() => {

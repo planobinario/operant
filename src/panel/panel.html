@@ -183,6 +183,72 @@
             <input id="fNamePattern" class="ctl" type="text" placeholder="{name} - {n}" autocomplete="off" spellcheck="false" title="Patrón para los ficheros descargados. Tokens: {name} {ext} {n} (posición 01, 02…) {domain} {title} {date} (AAAAMMDD) {w} {h}. Vacío = nombre automático." data-i18n-title="pattern_title" />
           </div>
         </div>
+        <div class="pop-row-grid">
+          <div class="pop-field">
+            <label class="pop-field-label" for="fMaxSize" data-i18n="maxsize_label">Tamaño máx.</label>
+            <select id="fMaxSize" class="ctl">
+              <option value="0" data-i18n="size_all">Tamaño: todo</option>
+              <option value="10">&lt;10 KB</option>
+              <option value="100">&lt;100 KB</option>
+              <option value="1024">&lt;1 MB</option>
+              <option value="5120">&lt;5 MB</option>
+            </select>
+          </div>
+          <div class="pop-field">
+            <label class="pop-field-label" for="fOrient" data-i18n="orient_label">Orientación</label>
+            <select id="fOrient" class="ctl">
+              <option value="" data-i18n="orient_any">Cualquiera</option>
+              <option value="landscape" data-i18n="orient_land">Horizontal</option>
+              <option value="portrait" data-i18n="orient_port">Vertical</option>
+              <option value="square" data-i18n="orient_square">Cuadrada</option>
+            </select>
+          </div>
+          <div class="pop-field">
+            <label class="pop-field-label" for="fMaxW" data-i18n="maxw_label">Ancho máx.</label>
+            <input id="fMaxW" class="ctl" type="number" min="0" max="10000" step="10" value="0" placeholder="0 px" title="Ocultar imágenes más anchas que esto (las de dimensiones desconocidas se quedan)" data-i18n-title="maxw_title" />
+          </div>
+          <div class="pop-field">
+            <label class="pop-field-label" for="fMaxH" data-i18n="maxh_label">Alto máx.</label>
+            <input id="fMaxH" class="ctl" type="number" min="0" max="10000" step="10" value="0" placeholder="0 px" title="Ocultar imágenes más altas que esto (las de dimensiones desconocidas se quedan)" data-i18n-title="maxh_title" />
+          </div>
+          <div class="pop-field">
+            <label class="pop-field-label" for="fDurMin" data-i18n="durmin_label">Duración mín.</label>
+            <select id="fDurMin" class="ctl">
+              <option value="0" data-i18n="dur_any">Cualquiera</option>
+              <option value="30" data-i18n="dur_gt30">&gt;30 s</option>
+              <option value="60" data-i18n="dur_gt1m">&gt;1 min</option>
+              <option value="300" data-i18n="dur_gt5m">&gt;5 min</option>
+            </select>
+          </div>
+          <div class="pop-field">
+            <label class="pop-field-label" for="fDurMax" data-i18n="durmax_label">Duración máx.</label>
+            <select id="fDurMax" class="ctl">
+              <option value="0" data-i18n="dur_any">Cualquiera</option>
+              <option value="30" data-i18n="dur_lt30">&lt;30 s</option>
+              <option value="60" data-i18n="dur_lt1m">&lt;1 min</option>
+              <option value="300" data-i18n="dur_lt5m">&lt;5 min</option>
+              <option value="1800" data-i18n="dur_lt30m">&lt;30 min</option>
+            </select>
+          </div>
+          <div class="pop-field">
+            <label class="pop-field-label" for="fSource" data-i18n="source_label">Origen</label>
+            <select id="fSource" class="ctl">
+              <option value="" data-i18n="source_any">Todos</option>
+              <option value="network" data-i18n="source_network">Red (network)</option>
+              <option value="dom" data-i18n="source_dom">Página (DOM)</option>
+            </select>
+          </div>
+          <div class="pop-field">
+            <span class="pop-field-label" data-i18n="color_label">Color dominante</span>
+            <div class="color-ctl">
+              <input type="checkbox" id="chkColor" title="Filtrar por color medio parecido al elegido" data-i18n-title="color_title" />
+              <input type="color" id="fColor" value="#ff0000" title="Color objetivo" data-i18n-title="color_target_title" />
+              <input type="range" id="fColorTol" min="5" max="100" value="30" title="Tolerancia" data-i18n-title="color_tol_title" />
+              <span id="colorTolVal" class="pop-hint">30%</span>
+            </div>
+          </div>
+        </div>
+        <p id="colorStatus" class="pop-note" hidden></p>
       </div>
       <div class="pop-section row">
         <label class="pop-label" for="thumbSize" data-i18n="thumb_label">Tamaño</label>
@@ -250,7 +316,8 @@
           <button id="lbZoomOut" class="icon-btn" title="Alejar" data-i18n-title="lb_zoom_out">−</button>
           <span id="lbZoomVal" class="pop-hint">100%</span>
           <button id="lbZoomIn" class="icon-btn" title="Acercar" data-i18n-title="lb_zoom_in">+</button>
-          <button id="lbReset" class="icon-btn" title="Restablecer zoom" data-i18n-title="lb_reset">⟲</button>
+          <button id="lbReset" class="icon-btn" title="Restablecer zoom (0)" data-i18n-title="lb_reset">⟲</button>
+          <button id="lbFit" class="icon-btn" title="Ajustar al ancho (F)" data-i18n-title="lb_fit_title" aria-label="Ajustar al ancho" data-i18n-aria="lb_fit_title"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18M3 12l4-4M3 12l4 4M21 12l-4-4M21 12l-4 4"/></svg></button>
           <button id="lbDownload" class="chip-btn" title="Descargar" data-i18n-title="lb_download">↓</button>
           <button id="lbOpen" class="chip-btn" title="Abrir en pestaña nueva" data-i18n-title="lb_open">↗</button>
           <button id="lbClose" class="icon-btn" title="Cerrar (Esc)" data-i18n-title="lb_close">✕</button>
