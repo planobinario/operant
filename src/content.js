@@ -1752,63 +1752,74 @@ const SEARCH_ENGINES = [
   // imagen para una herramienta generalista y ruido en revisión de tienda.
   // trace.moe cubre el mismo nicho (escena de anime) con presentación limpia.
   { name: "SauceNAO (anime)", url: (u) => `https://saucenao.com/search.php?url=${encodeURIComponent(u)}` },
-  // SauceMatch (18+): buscador inverso de VÍDEO adulto con índice propio
-  // (frames de previews de sitios para adultos). No acepta URL: trabaja con
-  // el fichero en el navegador (huella en cliente, sin subir el vídeo). Su
-  // vía limpia desde aquí es pegar el frame (Ctrl+V): clipboard:true marca
-  // el flujo especial en openSauceMatchClip. Etiquetado 18+ y el último:
-  // es contenido adulto buscado a propósito, no un buscador generalista.
-  { name: "SauceMatch (18+)", clipboard: true, url: () => "https://saucematch.com/reverse-porn-video-search" },
+  // SauceMatch (18+) NO va en este menú de imágenes: es un buscador de
+  // VÍDEO/clips adulto que no acepta URL. Vive como acción propia del
+  // overlay de vídeo (sauceMatchFromVideo, más abajo).
 ];
 
-// SauceMatch no acepta URL (sin endpoint público de búsqueda por URL):
-// fingerprinta el fichero en el navegador del usuario. El equivalente
-// limpio a "buscar por URL" del resto de motores es dejar el frame en el
-// portapapeles (su página acepta Ctrl+V) y abrir su buscador de clips.
-// Automatizar su API interna de huellas sería scraping contra sus términos
-// y frágil ante cualquier cambio suyo: no se hace.
-async function openSauceMatchClip(engine, imageUrl) {
+// SauceMatch (18+): buscador inverso de VÍDEO adulto con índice propio. No
+// acepta URL ni API pública: fingerprinta el fichero EN EL NAVEGADOR del
+// usuario (el vídeo no se sube). La vía limpia desde la extensión es abrir
+// su página de clip-search y alimentarle el fichero nosotros mismos
+// (inyección MAIN vía SW: input/drop/paste sintéticos); si su página no lo
+// acepta, el frame va al portapapeles para pegarlo con Ctrl+V. Automatizar
+// su API interna de huellas sería scraping contra sus términos: no se hace.
+async function sauceMatchFromVideo(el, url) {
+  const isDirect = /^https?:/i.test(url || "");
+  // ORDEN: primero el respaldo (frame al portapapeles) MIENTRAS esta pagina
+  // tiene el foco — al abrir SauceMatch roba el foco y clipboard.write
+  // falla con "Document is not focused" (medido en Chrome real). Con el
+  // respaldo ya copiado, el feed a su pagina puede fallar (challenge,
+  // CORS al descargar el clip desde su origen) sin dejar al usuario a cero:
+  // el frame ya esta en su portapapeles para pegar con Ctrl+V alli.
+  let fallbackPng = null;
   try {
-    let blob = null;
-    try {
-      const res = await fetch(imageUrl);
-      if (res.ok) blob = await res.blob();
-    } catch {
-      /* CORS: cae al fetch del SW */
-    }
-    if (!blob || !/^image\//i.test(blob.type || "")) {
-      try {
-        blob = await fetchBlobViaSw(imageUrl);
-      } catch {
-        /* si tampoco: error honesto abajo */
-      }
-    }
-    if (!blob) throw new Error("sin imagen accesible");
-    let pngBlob = blob;
-    try {
-      const url = URL.createObjectURL(blob);
-      try {
-        const img = new Image();
-        img.src = url;
-        await img.decode();
-        const canvas = document.createElement("canvas");
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        canvas.getContext("2d").drawImage(img, 0, 0);
-        pngBlob = (await new Promise((res) => canvas.toBlob(res, "image/png"))) || blob;
-      } finally {
-        setTimeout(() => URL.revokeObjectURL(url), 30000);
-      }
-    } catch {
-      pngBlob = blob;
-    }
-    const type = pngBlob.type || "image/png";
-    await navigator.clipboard.write([new ClipboardItem({ [type]: pngBlob })]);
-    toastMsg(t("ov_sauce_clip_copied"));
-  } catch (e) {
-    toastMsg(t("ov_sauce_clip_failed", { error: String(e?.message || e) }));
+    fallbackPng = await captureElementToPng(el);
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": fallbackPng })]);
+  } catch {
+    fallbackPng = null;
   }
-  openSearchEngine(engine, imageUrl);
+  const fallbackDone = () => {
+    toastMsg(t("ov_sauce_clip_copied"));
+    return { ok: true, note: t("ov_sauce_clip_copied") };
+  };
+  if (isDirect) {
+    const feed = await ctxSend({
+      type: "sauce-feed",
+      payload: { mode: "url", url, fileName: "clip.mp4", mime: "video/mp4" },
+    }).catch(() => null);
+    if (feed?.ok) {
+      toastMsg(t("ov_sauce_opened_fed"));
+      return { ok: true, note: t("ov_sauce_opened_fed") };
+    }
+    if (fallbackPng) return fallbackDone();
+    if (!feed?.tabId) {
+      try {
+        await ctxSend({ type: "open-tab", url: "https://saucematch.com/reverse-porn-video-search" });
+      } catch {}
+    }
+    return { ok: false, error: t("ov_sauce_clip_failed", { error: feed?.error || "feed" }) };
+  }
+  try {
+    const b64 = await blobToBase64(fallbackPng);
+    const feed = await ctxSend({
+      type: "sauce-feed",
+      payload: { mode: "b64", b64, fileName: "frame.png", mime: "image/png" },
+    }).catch(() => null);
+    if (feed?.ok) {
+      toastMsg(t("ov_sauce_opened_fed"));
+      return { ok: true, note: t("ov_sauce_opened_fed") };
+    }
+    if (fallbackPng) return fallbackDone();
+    if (!feed?.tabId) {
+      try {
+        await ctxSend({ type: "open-tab", url: "https://saucematch.com/reverse-porn-video-search" });
+      } catch {}
+    }
+    return { ok: false, error: t("ov_sauce_clip_failed", { error: feed?.error || "feed" }) };
+  } catch (e) {
+    return { ok: false, error: t("ov_sauce_clip_failed", { error: String(e?.message || e) }) };
+  }
 }
 
 function openSearchEngine(engine, imageUrl) {
@@ -1966,11 +1977,7 @@ function searchMenuFor(imageUrl, sourceEl) {
       item.textContent = eng.name;
       item.addEventListener("click", () => {
         closeOperantPopover();
-        if (eng.clipboard) {
-          openSauceMatchClip(eng, imageUrl).catch(() => {});
-        } else {
-          openSearchEngine(eng, imageUrl);
-        }
+        openSearchEngine(eng, imageUrl);
       });
       list.appendChild(item);
     }
@@ -2273,6 +2280,11 @@ function overlayButtonsFor(el) {
         confirmUploadThenSearch(el, sourceEl, t("ov_what_frame"));
       },
     });
+    btns.push({
+      icon: overlayIcon("search"),
+      label: t("ov_search_video_source"),
+      action: () => sauceMatchFromVideo(el, url),
+    });
   } else if (type === "audio") {
     btns.push({
       icon: overlayIcon("audio"),
@@ -2282,7 +2294,7 @@ function overlayButtonsFor(el) {
   } else if (type === "file") {
     btns.push({
       icon: overlayIcon("file"),
-      label: "Descargar archivo",
+      label: t("ov_download_file"),
       action: () => swAction({ type: "overlay-download", url, filename: "" }),
     });
   }
