@@ -69,6 +69,49 @@ describe("itemPassesFilters", () => {
     assert.equal(itemPassesFilters(img({ name: "otra" }), ctx), false);
   });
 
+  test("tamaño máximo y cotas de dimensiones: desconocido nunca excluye", () => {
+    assert.equal(itemPassesFilters(img({ sizeKB: 500 }), { ...baseCtx, maxKb: 100 }), false);
+    assert.equal(itemPassesFilters(img({ sizeKB: 50 }), { ...baseCtx, maxKb: 100 }), true);
+    assert.equal(itemPassesFilters(img({ sizeKB: null }), { ...baseCtx, maxKb: 100 }), true);
+    assert.equal(itemPassesFilters(img({ w: 800 }), { ...baseCtx, maxW: 400 }), false);
+    assert.equal(itemPassesFilters(img({ w: undefined }), { ...baseCtx, maxW: 400 }), true);
+    assert.equal(itemPassesFilters(img({ h: 600 }), { ...baseCtx, maxH: 400 }), false);
+  });
+
+  test("orientación: apaisado/vertical/cuadrada con tolerancia ±5%", () => {
+    assert.equal(itemPassesFilters(img({ w: 800, h: 600 }), { ...baseCtx, orient: "landscape" }), true);
+    assert.equal(itemPassesFilters(img({ w: 600, h: 800 }), { ...baseCtx, orient: "landscape" }), false);
+    assert.equal(itemPassesFilters(img({ w: 600, h: 800 }), { ...baseCtx, orient: "portrait" }), true);
+    assert.equal(itemPassesFilters(img({ w: 800, h: 600 }), { ...baseCtx, orient: "portrait" }), false);
+    assert.equal(itemPassesFilters(img({ w: 1000, h: 980 }), { ...baseCtx, orient: "square" }), true);
+    assert.equal(itemPassesFilters(img({ w: 1000, h: 800 }), { ...baseCtx, orient: "square" }), false);
+    // Sin dimensiones conocidas no excluye (misma filosofía que minW/minH)
+    assert.equal(itemPassesFilters(img({ w: undefined, h: undefined }), { ...baseCtx, orient: "portrait" }), true);
+  });
+
+  test("origen: network explícito o dom por defecto", () => {
+    assert.equal(itemPassesFilters(img({ source: "network" }), { ...baseCtx, source: "network" }), true);
+    assert.equal(itemPassesFilters(img({ source: "network" }), { ...baseCtx, source: "dom" }), false);
+    assert.equal(itemPassesFilters(img(), { ...baseCtx, source: "dom" }), true);
+    assert.equal(itemPassesFilters(img(), { ...baseCtx, source: "network" }), false);
+  });
+
+  test("duración: cotas en segundos; desconocida nunca excluye", () => {
+    assert.equal(itemPassesFilters(img({ durationSec: 120 }), { ...baseCtx, durMin: 60 }), true);
+    assert.equal(itemPassesFilters(img({ durationSec: 30 }), { ...baseCtx, durMin: 60 }), false);
+    assert.equal(itemPassesFilters(img({ durationSec: 600 }), { ...baseCtx, durMax: 300 }), false);
+    assert.equal(itemPassesFilters(img({ durationSec: undefined }), { ...baseCtx, durMin: 60, durMax: 300 }), true);
+  });
+
+  test("color: casa por distancia media; sin muestra no excluye", () => {
+    const red = { ...baseCtx, color: [255, 0, 0], colorOf: (it) => it._avg || null };
+    assert.equal(itemPassesFilters(img({ _avg: [240, 20, 10] }), red), true);
+    assert.equal(itemPassesFilters(img({ _avg: [0, 0, 255] }), red), false);
+    assert.equal(itemPassesFilters(img(), red), true); // aún sin analizar
+    const strict = { ...red, colorTolAbs: 10 };
+    assert.equal(itemPassesFilters(img({ _avg: [240, 20, 10] }), strict), false);
+  });
+
   test("entradas basura no rompen", () => {
     assert.equal(itemPassesFilters(null, baseCtx), false);
     assert.equal(itemPassesFilters(img(), null), false);
