@@ -22,6 +22,7 @@
   --text-muted: #a49c92;
   --text-dim: #93897c;
   --muted-2: #93897c;
+  --muted: #9e968c;
 
   /* Signal Red (la luz de grabación de la marca) */
   --accent: #f2554d;
@@ -35,14 +36,21 @@
   --scrim: rgba(18, 15, 13, 0.85);
   --scrim-strong: rgba(18, 15, 13, 0.94);
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
 
   --radius: 8px;
   --radius-lg: 12px;
+  --radius-sm: 6px;
   --fs: 12px;
   --fs-sm: 11px;
   --fs-xs: 10px;
   --font-ui: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+  --font-sans: var(--font-ui);
+  /* Alturas de control por superficie: cabecera/diálogos = fila (28px),
+     popover denso = 24px. Único punto de verdad (antes: 16/18/19/20/21/24/28 conviviendo). */
+  --row-h: 28px;
+  --ctl-h: 24px;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -63,6 +71,7 @@
   --text-muted: #5d574f;
   --text-dim: #6f675c;
   --muted-2: #6f675c;
+  --muted: #675f56;
 
   /* Signal Red light */
   --accent: #cc2929;
@@ -76,6 +85,7 @@
   --scrim: rgba(247, 245, 242, 0.88);
   --scrim-strong: rgba(247, 245, 242, 0.96);
   --shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+  --shadow-sm: 0 1px 3px rgba(28, 25, 23, 0.08);
 }
 
 /* Zero-latency theme swap */
@@ -111,17 +121,6 @@ html.theme-switching *::after {
 
 [hidden] {
   display: none !important;
-}
-
-/* Foco visible al navegar el grid con flechas (foco programático: no
-   siempre casa :focus-visible, y sin anillo la navegación es a ciegas). */
-.card:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-#grid:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 
 /* Foco visible al navegar el grid con flechas (foco programático: no
@@ -208,7 +207,8 @@ button {
 
 .top-sel .mini {
   padding: 1px 4px;
-  height: 20px;
+  height: var(--row-h);
+  min-height: var(--row-h);
   font-size: 10px;
 }
 
@@ -229,7 +229,8 @@ button {
 
 .search {
   width: 100%;
-  height: 24px;
+  height: var(--row-h);
+  min-height: var(--row-h);
   padding: 2px 6px 2px 22px;
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -265,7 +266,7 @@ button {
   gap: 4px;
   font-weight: 600;
   padding: 2px 8px;
-  height: 24px;
+  height: var(--row-h);
   font-size: 11px;
   border-radius: 5px;
   white-space: nowrap;
@@ -273,7 +274,8 @@ button {
 }
 
 .view-select {
-  height: 24px;
+  height: var(--row-h);
+  min-height: var(--row-h);
   padding: 1px 4px;
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -305,7 +307,8 @@ button {
 }
 
 .ctl {
-  height: 24px;
+  height: var(--ctl-h);
+  min-height: var(--ctl-h);
   padding: 1px 6px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -485,8 +488,13 @@ button {
 }
 
 .mini-btn {
-  width: 24px;
-  padding: 3px 0;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: var(--fs-sm);
 }
 
@@ -559,7 +567,7 @@ button {
   grid-template-columns: 1fr 1fr 1fr;
   gap: 3px;
   background: var(--surface-2);
-  padding: 2px;
+  padding: 1px;
   border-radius: var(--radius);
   border: 1px solid var(--border);
 }
@@ -631,6 +639,8 @@ button {
 
 .pop-section input[type="range"] {
   flex: 1;
+  height: var(--ctl-h);
+  min-height: var(--ctl-h);
   accent-color: var(--text);
 }
 
@@ -661,7 +671,8 @@ button {
 
 .pop-field .ctl {
   width: 100%;
-  height: 24px;
+  height: var(--ctl-h);
+  min-height: var(--ctl-h);
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 5px;
@@ -682,6 +693,7 @@ button {
 /* --- Controles compartidos --- */
 select,
 input[type="text"] {
+  min-height: var(--ctl-h);
   padding: 4px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -695,6 +707,70 @@ input[type="text"] {
 select:focus,
 input[type="text"]:focus {
   border-color: var(--text);
+}
+
+/* Inputs number/search: sin regla compartida medían 21px con fuente UA de
+   13.3px (dlConcurrency, historySearch, overlayMinSize). Se igualan al token
+   de su superficie: 24px en el popover denso, 28px en diálogos. El scoping
+   evita pisar #search de la cabecera (type=search con clase .search). */
+.pop-section.row input[type="number"] {
+  height: var(--ctl-h);
+  min-height: var(--ctl-h);
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  outline: none;
+}
+
+.pop-section.row input[type="number"]:focus {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.proc select,
+.proc input[type="number"],
+.proc input[type="search"] {
+  height: var(--row-h);
+  min-height: var(--row-h);
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  outline: none;
+}
+
+.proc select:focus,
+.proc input[type="number"]:focus,
+.proc input[type="search"]:focus {
+  border-color: var(--accent);
+}
+
+/* Botones mini en filas densas (scanbar, carpeta destino): ~19px medidos,
+   por debajo del mínimo táctil AA de 24px. Se igualan al token del popover. */
+.pop-section .chip-btn.mini,
+.scanbar .chip-btn.mini {
+  min-height: var(--ctl-h);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Foco por teclado visible en controles de formulario: estas reglas ponen
+   outline:none (gana al :focus-visible global) y solo cambiaban el color del
+   borde. Se restaura el anillo de 2px en :focus-visible. El buscador de
+   cabecera queda fuera a proposito: ya tiene anillo box-shadow en :focus. */
+.ctl:focus-visible,
+select:focus-visible,
+input[type="text"]:focus-visible,
+input[type="number"]:focus-visible,
+.proc input[type="search"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* --- Navegación del lightbox (anterior/siguiente) --- */
@@ -1362,8 +1438,11 @@ input[type="text"]:focus {
    diálogo, todo botón (icono o pill) mide 28px de alto — medido antes:
    pills a 24-26px junto a iconos de 28px se veían desalineados. */
 header.topbar .chip-btn,
+header.topbar .search,
+header.topbar .view-select,
 .lb-tools .chip-btn {
-  height: 28px;
+  height: var(--row-h);
+  min-height: var(--row-h);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1527,15 +1606,11 @@ header.topbar .chip-btn,
   white-space: nowrap;
 }
 
-.selcheck {
-  color: var(--text-muted);
-  font-size: var(--fs-xs);
-}
-
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 24px;
   padding: 3px 8px;
   border-radius: 999px;
   background: var(--surface-2);
@@ -1845,6 +1920,15 @@ dialog:focus-visible {
 
 .proc-status.ok {
   color: var(--ok);
+}
+
+/* Acciones de diálogo a la altura de fila (28px): chip-btn medía ~24px e
+   .btn-danger-soft ~21px en la misma fila (Instalar/Desinstalar). */
+.proc .chip-btn {
+  min-height: var(--row-h);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 progress {
