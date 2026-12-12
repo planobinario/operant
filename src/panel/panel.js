@@ -1919,6 +1919,7 @@ function hoverAcquire(item) {
   v.loop = true;
   v.playsInline = true;
   v.autoplay = true;
+  v.preload = "auto"; // bufferizar desde la creacion: menos lapso hasta el primer frame
   v.controls = true;
   // El fullscreen nativo muere en silencio dentro del side panel: ocultar el
   // botón roto (la vía real es ⤢ → ⛶ ventana flotante).
@@ -2001,6 +2002,9 @@ function setupVideoHover(card, thumb, item) {
     // frame, el player queda montado en pausa como hasta ahora.
     const froze = freezeVideoToPoster(item, v, thumb);
     try { v.pause(); } catch {}
+    // Si el player queda montado en pausa, que se vea su frame si lo tiene;
+    // si nunca llego frame, invisible sobre el placeholder (nunca negro).
+    v.style.opacity = v.readyState >= 2 && v.videoWidth ? "1" : "0";
     if (froze || item.thumb) {
       try { v.remove(); } catch {}
     }
@@ -2011,9 +2015,14 @@ function setupVideoHover(card, thumb, item) {
       if (current) return;
       const { v } = hoverAcquire(item);
       current = { v };
-      // EN SITU: reemplaza al placeholder y hereda la geometría del stage
-      // (el poster ya le dio su relación de aspecto real).
-      thumb.querySelector(".placeholder")?.remove();
+      // EN SITU, SIN FLASH NEGRO: el <video> opaco pinta negro hasta su
+      // primer frame presentado — antes se montaba tapando poster/placeholder
+      // (lapso negro medido en cada hover frio). Ahora entra transparente
+      // (opacity ANTES de montar: ni un frame de negro) y se revela con
+      // fundido cuando el frame esta presentado; debajo quedan el poster o
+      // el placeholder hasta ese instante. El placeholder ya no se borra al
+      // entrar: solo al revelar.
+      v.style.opacity = "0";
       thumb.appendChild(v);
       const tryPlay = () => {
         if (!v) return;
@@ -2027,6 +2036,42 @@ function setupVideoHover(card, thumb, item) {
           }
         });
       };
+      // Revelado: fundido a opaco solo cuando hay frame PRESENTADO.
+      // - listo ya (cacheado/pausado con frame): rVFC + respaldo temporizado
+      //   (en pausa rVFC puede no disparar si no hay frame nuevo).
+      // - frio: esperar loadeddata y luego rVFC; respaldo de seguridad que
+      //   SOLO revela si a esas alturas hay frame (si la red fallo, el
+      //   placeholder se queda visible en vez de un rectangulo negro).
+      const reveal = () => {
+        if (current?.v !== v) return;
+        v.style.opacity = "1";
+        thumb.querySelector(".placeholder")?.remove();
+      };
+      const armReveal = () => {
+        let done = false;
+        const go = () => {
+          if (done) return;
+          done = true;
+          reveal();
+        };
+        const armFrameCb = (fallbackMs) => {
+          if (typeof v.requestVideoFrameCallback === "function") {
+            try { v.requestVideoFrameCallback(() => go()); } catch { go(); }
+          } else {
+            go();
+          }
+          setTimeout(go, fallbackMs);
+        };
+        if (v.readyState >= 2 && v.videoWidth) {
+          armFrameCb(350);
+        } else {
+          v.addEventListener("loadeddata", () => armFrameCb(1200), { once: true });
+          setTimeout(() => {
+            if (v.readyState >= 2 && v.videoWidth) go();
+          }, 4000);
+        }
+      };
+      armReveal();
       // {once:true} + marca: el <video> está cacheado por item y cada hover
       // añadía listeners nuevos sin quitar nunca (crecimiento sin cota por
       // elemento, y play() llamado N veces).

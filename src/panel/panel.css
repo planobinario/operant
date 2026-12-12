@@ -1872,6 +1872,9 @@ header.topbar .view-select,
   display: block;
   background: #000;
   border-radius: 4px;
+  /* Fundido del hover: el video entra transparente (sin flash negro) y se
+     revela cuando su primer frame esta presentado (panel.js). */
+  transition: opacity 0.18s ease;
 }
 
 .player-stage video {
