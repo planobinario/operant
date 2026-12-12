@@ -6,9 +6,12 @@ import assert from "node:assert/strict";
 import { dnrEscapeFilter, buildDnrAuthTarget } from "../../src/shared/dnr-filter.js";
 
 describe("dnrEscapeFilter", () => {
-  test("escapa todos los metacaracteres del lenguaje urlFilter", () => {
-    assert.equal(dnrEscapeFilter("https://cdn.example.com/a.m3u8?x=1|y"), "https\\://cdn.example.com/a.m3u8\\?x=1\\|y");
-    assert.equal(dnrEscapeFilter("a*b^c:d\\e"), "a\\*b\\^c\\:d\\\\e");
+  test("escapa SOLO los metacaracteres reales de urlFilter (* | ^ \\)", () => {
+    // `:` y `?` NO son especiales en urlFilter: escaparlos rompe el matching
+    // (medido en Chrome real: la regla exacta con \: jamás aplicaba).
+    assert.equal(dnrEscapeFilter("https://cdn.example.com/a.m3u8?x=1|y"), "https://cdn.example.com/a.m3u8?x=1\\|y");
+    assert.equal(dnrEscapeFilter("a*b^c:d\\e"), "a\\*b\\^c:d\\\\e");
+    assert.equal(dnrEscapeFilter("http://127.0.0.1:9999/v.mp4?t=1"), "http://127.0.0.1:9999/v.mp4?t=1");
   });
 
   test("texto plano queda intacto", () => {

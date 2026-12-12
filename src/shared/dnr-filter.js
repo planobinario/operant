@@ -16,9 +16,14 @@
   "use strict";
 
   // Escapa los metacaracteres del lenguaje urlFilter de declarativeNetRequest
-  // para que la URL se trate como literal.
+  // para que la URL se trate como literal. SOLO `*`, `|`, `^` y `\` son
+  // especiales en urlFilter (docs de Chrome). Escapar `:` o `?` — como
+  // hacía la versión anterior — convierte el patrón en literal-con-barra y
+  // la regla NO casa nunca contra URLs con puerto o query (medido en Chrome
+  // real: exacta escapada jamás aplicaba el Referer; sin escapar, sí). Las
+  // reglas exactas con tokens firmados (?token=...) eran justo las rotas.
   function dnrEscapeFilter(value) {
-    return String(value).replace(/[*|^:?\\]/g, (ch) => `\\${ch}`);
+    return String(value).replace(/[*|^\\]/g, (ch) => `\\${ch}`);
   }
 
   // Devuelve {key, filter, cookieUrl, hostRule} listo para instalar:
