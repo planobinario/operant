@@ -343,9 +343,9 @@ async function persistTab(tabId) {
 chrome.runtime.onInstalled.addListener(() => {
   setupPanelOnInstalled();
   OperantContextMenu.createMenus(chrome.contextMenus);
-  chrome.storage.local.get(["autoDetect"], (data) => {
+  chrome.storage.local.get(["autoDetect"]).then((data) => {
     if (data.autoDetect === undefined) chrome.storage.local.set({ autoDetect: true });
-  });
+  }).catch(() => {});
 });
 
 // Menú contextual: descarga directa si el medio es un fichero descargable
@@ -1026,9 +1026,9 @@ let autoDetect = true;
 let mediaBlastAt = 0; // último broadcast media-updated (throttle 300ms)
 // Rehidratación tras despertar el SW: el valor en memoria nace en `true`
 // siempre; la preferencia guardada se lee al arrancar y se mantiene sincronizada.
-chrome.storage.local.get(["autoDetect"], (data) => {
+chrome.storage.local.get(["autoDetect"]).then((data) => {
   autoDetect = data?.autoDetect !== false;
-});
+}).catch(() => {});
 try {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && changes.autoDetect) autoDetect = !!changes.autoDetect.newValue;
@@ -1323,28 +1323,27 @@ function monitorDownloadId(id) {
       try { chrome.downloads.onChanged.removeListener(listener); } catch { /* ya removido */ }
       resolve(r);
     };
-    const listener = (delta) => {
+    const listener = async (delta) => {
       if (delta.id !== id || !delta.state) return;
       if (delta.state.current === "complete") {
-        chrome.downloads.search({ id }, (r) => {
-          const d = r && r[0];
-          finish({ ok: true, bytes: (d && d.fileSize) || 0 });
-        });
+        const r = await chrome.downloads.search({ id }).catch(() => null);
+        const d = r && r[0];
+        finish({ ok: true, bytes: (d && d.fileSize) || 0 });
       } else if (delta.state.current === "interrupted") {
-        chrome.downloads.search({ id }, (r) => {
-          const d = r && r[0];
-          finish({ ok: false, error: `descarga interrumpida (${(d && d.error) || "desconocido"})` });
-        });
+        const r = await chrome.downloads.search({ id }).catch(() => null);
+        const d = r && r[0];
+        finish({ ok: false, error: `descarga interrumpida (${(d && d.error) || "desconocido"})` });
       }
     };
     chrome.downloads.onChanged.addListener(listener);
     // Carrera: el evento pudo dispararse antes de registrar el listener.
-    chrome.downloads.search({ id }, (r) => {
+    (async () => {
+      const r = await chrome.downloads.search({ id }).catch(() => null);
       const d = r && r[0];
       if (!d) return finish({ ok: false, error: "la descarga no se pudo iniciar" });
       if (d.state === "complete") finish({ ok: true, bytes: d.fileSize || 0 });
       else if (d.state === "interrupted") finish({ ok: false, error: `descarga interrumpida (${d.error || "desconocido"})` });
-    });
+    })();
   });
 }
 
@@ -2179,10 +2178,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: false, error: "No hay grabación en curso." });
       return;
     }
-    chrome.tabs.get(recSession.tabId, (tab) => {
-      if (recSession) recSession.filename = (tab?.title || "grabacion").slice(0, 120);
-      chrome.tabs.sendMessage(recSession.tabId, { type: "rec-stop" }).catch(() => {});
-    });
+    chrome.tabs
+      .get(recSession.tabId)
+      .then((tab) => {
+        if (recSession) recSession.filename = (tab?.title || "grabacion").slice(0, 120);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (recSession) chrome.tabs.sendMessage(recSession.tabId, { type: "rec-stop" }).catch(() => {});
+      });
     sendResponse({ ok: true });
     return;
   }
@@ -2224,7 +2228,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else if (p.type === "stopped") {
       const session = recSession;
       const port = connectNative();
-      chrome.tabs.get(session.tabId, (tab) => {
+      const finishStopped = (tab) => {
         const filename = (tab?.title || "grabacion").slice(0, 120);
         if (port && session.session) {
           const jobId = nativeSend("rec-end", { session: session.session, filename }, "rec");
@@ -2237,7 +2241,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         } else {
           recFail(p.error || "La grabación terminó sin sesión del host nativo.");
         }
-      });
+      };
+      chrome.tabs.get(session.tabId).then(finishStopped).catch(() => finishStopped(null));
     } else if (p.type === "cancelled") {
       const port = connectNative();
       if (port && recSession.session) nativeSend("rec-cancel", { session: recSession.session }, "rec");
@@ -2590,6 +2595,12 @@ function connectNative() {
       chrome.runtime.sendMessage({ type: "native", msg, id: reqId }).catch(() => {});
     });
     nativePort.onDisconnect.addListener(() => {
+      // Leer lastError es obligatorio: si no, Chrome escupe "Unchecked
+      // runtime.lastError: Specified native messaging host not found." en
+      // consola cada vez que el host no está instalado — que es un estado
+      // normal y esperado (el panel muestra installed:false), no un error.
+      const err = chrome.runtime.lastError;
+      if (err) console.debug("[operant-sw] host nativo no disponible:", err.message);
       nativePort = null;
       // El protocolo se olvida: el host puede haber cambiado (por ejemplo tras
       // instalar una versión nueva) y hay que volver a negociar.

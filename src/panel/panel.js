@@ -3055,28 +3055,27 @@ function monitorDownload(id) {
       try { chrome.downloads.onChanged.removeListener(listener); } catch { /* ya removido */ }
       resolve(r);
     };
-    const listener = (delta) => {
+    const listener = async (delta) => {
       if (delta.id !== id || !delta.state) return;
       if (delta.state.current === "complete") {
-        chrome.downloads.search({ id }, (r) => {
-          const d = r && r[0];
-          finish({ ok: true, bytes: (d && d.fileSize) || 0, filename: (d && d.filename) || null });
-        });
+        const r = await chrome.downloads.search({ id }).catch(() => null);
+        const d = r && r[0];
+        finish({ ok: true, bytes: (d && d.fileSize) || 0, filename: (d && d.filename) || null });
       } else if (delta.state.current === "interrupted") {
-        chrome.downloads.search({ id }, (r) => {
-          const d = r && r[0];
-          finish({ ok: false, error: `descarga interrumpida (${(d && d.error) || "desconocido"})` });
-        });
+        const r = await chrome.downloads.search({ id }).catch(() => null);
+        const d = r && r[0];
+        finish({ ok: false, error: `descarga interrumpida (${(d && d.error) || "desconocido"})` });
       }
     };
     chrome.downloads.onChanged.addListener(listener);
     // Carrera: el evento pudo dispararse antes de registrar el listener.
-    chrome.downloads.search({ id }, (r) => {
+    (async () => {
+      const r = await chrome.downloads.search({ id }).catch(() => null);
       const d = r && r[0];
       if (!d) return finish({ ok: false, error: t("err_download_not_started") });
       if (d.state === "complete") finish({ ok: true, bytes: d.fileSize || 0, filename: d.filename || null });
       else if (d.state === "interrupted") finish({ ok: false, error: `descarga interrumpida (${d.error || "desconocido"})` });
-    });
+    })();
   });
 }
 
@@ -5995,10 +5994,10 @@ function initTheme() {
   if (stored) {
     setTheme(stored, false);
   } else {
-    chrome.storage.local.get(["theme"], (data) => {
+    chrome.storage.local.get(["theme"]).then((data) => {
       const pref = data?.theme || "dark";
       setTheme(pref, false);
-    });
+    }).catch(() => {});
   }
 
   if (window.matchMedia) {

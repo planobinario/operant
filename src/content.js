@@ -2716,7 +2716,7 @@ function handleOverlayMove(x, y) {
   }
   if (target === pageOverlayTarget && !pageOverlay.hidden) {
     // Modo nativo: comprobar oclusión por otro elemento (header sticky, etc.).
-    // position-visibility: anchors-visible ya cubre scroll/clipping; aquí
+    // position-visibility: anchor-visible ya cubre scroll/clipping; aquí
     // solo el caso de un elemento que se superpone visualmente al ancla.
     if (supportsAnchorPositioning && !overlayAnchorVisible(target)) {
       hidePageOverlay();
@@ -2744,7 +2744,7 @@ function handleOverlayMove(x, y) {
 }
 
 // Fallback de oclusión (solo modo nativo): ¿el ancla actual está visible en
-// pantalla (no tapada por otro elemento)? position-visibility: anchors-visible
+// pantalla (no tapada por otro elemento)? position-visibility: anchor-visible
 // cubre el caso de scroll/clipping; esto cubre la oclusión por un elemento
 // superpuesto (p.ej. un header sticky). Comprobación ligera y CONSERVADORA:
 // solo se oculta si el centro del ancla está tapado por un elemento fijo o
@@ -2881,7 +2881,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
       margin: 10px 0 0 10px; /* desplazamiento de 8-12px respecto al ancla */
       /* Ocultar automáticamente si el ancla queda fuera del scrollport o
          tapada por overflow (clipping) — comportamiento nativo. */
-      position-visibility: anchors-visible;
+      position-visibility: anchor-visible;
     }
     /* Fallback: navegadores SIN Anchor Positioning. Se conserva el mecanismo
        JS (getBoundingClientRect + scroll listener) que posiciona el overlay
@@ -2984,7 +2984,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
         flip-inline,
         flip-block flip-inline;
       margin: 8px 0 0 0;
-      position-visibility: anchors-visible;
+      position-visibility: anchor-visible;
     }
     @supports not (anchor-name: --operant-test) {
       #operant-popover {
