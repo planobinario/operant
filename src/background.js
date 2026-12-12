@@ -2322,33 +2322,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     return;
   }
-  if (msg?.type === "sauce-feed") {
-    // Abrir SauceMatch y alimentarle el clip/frame sin que el usuario tenga
-    // que soltarlo a mano: la función inyectada (sauceInjectFunc, mundo
-    // MAIN) descarga el vídeo o usa los bytes del frame, lo envuelve en un
-    // File y lo entrega al input/drop de su página (huella en cliente: el
-    // fichero no se sube a ningún servidor intermedio nuestro).
-    (async () => {
-      let tabId = null;
-      try {
-        const tab = await chrome.tabs.create({ url: "https://saucematch.com/reverse-porn-video-search", active: true });
-        tabId = tab?.id ?? null;
-        if (tabId == null) throw new Error("sin pestaña");
-        await new Promise((r) => setTimeout(r, 800));
-        const results = await chrome.scripting.executeScript({
-          target: { tabId },
-          world: "MAIN",
-          func: sauceInjectFunc,
-          args: [msg.payload || {}],
-        });
-        const res = results?.[0]?.result;
-        sendResponse({ ok: !!res?.ok, via: res?.via || null, tabId });
-      } catch (e) {
-        sendResponse({ ok: false, error: String(e?.message || e), tabId });
-      }
-    })();
-    return true;
-  }
   if (msg?.type === "auth-permission-changed") {
     // El panel acaba de conceder (o revocar) el permiso opcional `cookies`.
     // Se invalida el estado cacheado para que la siguiente regla DNR incluya
@@ -2844,53 +2817,6 @@ let nativeStatus = { installed: false, checkedAt: 0, tools: null };
 // El handshake es ADITIVO y va siempre en v1 plano, precisamente para que un
 // cliente nuevo pueda hablar con un host viejo. Ver src/shared/native-protocol.js.
 let nativeProtocol = null;
-
-/* global DataTransfer, DragEvent, ClipboardEvent */
-// Inyectada en la página de SauceMatch (mundo MAIN). Debe ser AUTOCONTENIDA:
-// Chrome serializa solo esta función (sin clausuras del SW). Alimenta el
-// buscador con el fichero (por URL descargada aquí mismo o por bytes en
-// base64 del frame ya capturado) vía su input de fichero / drop / paste.
-async function sauceInjectFunc(payload) {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const feedFile = async (file) => {
-    for (let i = 0; i < 80; i++) {
-      const input = document.querySelector('input[type="file"]');
-      if (input) {
-        const dt = new DataTransfer();
-        dt.items.add(file);
-        try { input.files = dt.files; } catch {}
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        input.dispatchEvent(new Event("change", { bubbles: true }));
-        const zone = input.closest("label") || input.parentElement || document;
-        try {
-          zone.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
-        } catch {}
-        return { ok: true, via: "input" };
-      }
-      await sleep(300);
-    }
-    try {
-      const dt = new DataTransfer();
-      dt.items.add(file);
-      document.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
-      return { ok: true, via: "paste" };
-    } catch {
-      return { ok: false };
-    }
-  };
-  if (payload && payload.mode === "url") {
-    const res = await fetch(payload.url);
-    if (!res.ok) throw new Error("fetch " + res.status);
-    const blob = await res.blob();
-    const file = new File([blob], payload.fileName || "clip.mp4", { type: payload.mime || blob.type || "video/mp4" });
-    return await feedFile(file);
-  }
-  const bin = atob(payload.b64 || "");
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const file = new File([bytes], payload.fileName || "frame.png", { type: payload.mime || "image/png" });
-  return await feedFile(file);
-}
 
 function connectNative() {
   if (nativePort) return nativePort;

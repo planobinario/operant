@@ -1823,75 +1823,7 @@ const SEARCH_ENGINES = [
   // imagen para una herramienta generalista y ruido en revisión de tienda.
   // trace.moe cubre el mismo nicho (escena de anime) con presentación limpia.
   { name: "SauceNAO (anime)", url: (u) => `https://saucenao.com/search.php?url=${encodeURIComponent(u)}` },
-  // SauceMatch (18+) NO va en este menú de imágenes: es un buscador de
-  // VÍDEO/clips adulto que no acepta URL. Vive como acción propia del
-  // overlay de vídeo (sauceMatchFromVideo, más abajo).
 ];
-
-// SauceMatch (18+): buscador inverso de VÍDEO adulto con índice propio. No
-// acepta URL ni API pública: fingerprinta el fichero EN EL NAVEGADOR del
-// usuario (el vídeo no se sube). La vía limpia desde la extensión es abrir
-// su página de clip-search y alimentarle el fichero nosotros mismos
-// (inyección MAIN vía SW: input/drop/paste sintéticos); si su página no lo
-// acepta, el frame va al portapapeles para pegarlo con Ctrl+V. Automatizar
-// su API interna de huellas sería scraping contra sus términos: no se hace.
-async function sauceMatchFromVideo(el, url) {
-  const isDirect = /^https?:/i.test(url || "");
-  // ORDEN: primero el respaldo (frame al portapapeles) MIENTRAS esta pagina
-  // tiene el foco — al abrir SauceMatch roba el foco y clipboard.write
-  // falla con "Document is not focused" (medido en Chrome real). Con el
-  // respaldo ya copiado, el feed a su pagina puede fallar (challenge,
-  // CORS al descargar el clip desde su origen) sin dejar al usuario a cero:
-  // el frame ya esta en su portapapeles para pegar con Ctrl+V alli.
-  let fallbackPng = null;
-  try {
-    fallbackPng = await captureElementToPng(el);
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": fallbackPng })]);
-  } catch {
-    fallbackPng = null;
-  }
-  const fallbackDone = () => {
-    toastMsg(t("ov_sauce_clip_copied"));
-    return { ok: true, note: t("ov_sauce_clip_copied") };
-  };
-  if (isDirect) {
-    const feed = await ctxSend({
-      type: "sauce-feed",
-      payload: { mode: "url", url, fileName: "clip.mp4", mime: "video/mp4" },
-    }).catch(() => null);
-    if (feed?.ok) {
-      toastMsg(t("ov_sauce_opened_fed"));
-      return { ok: true, note: t("ov_sauce_opened_fed") };
-    }
-    if (fallbackPng) return fallbackDone();
-    if (!feed?.tabId) {
-      try {
-        await ctxSend({ type: "open-tab", url: "https://saucematch.com/reverse-porn-video-search" });
-      } catch {}
-    }
-    return { ok: false, error: t("ov_sauce_clip_failed", { error: feed?.error || "feed" }) };
-  }
-  try {
-    const b64 = await blobToBase64(fallbackPng);
-    const feed = await ctxSend({
-      type: "sauce-feed",
-      payload: { mode: "b64", b64, fileName: "frame.png", mime: "image/png" },
-    }).catch(() => null);
-    if (feed?.ok) {
-      toastMsg(t("ov_sauce_opened_fed"));
-      return { ok: true, note: t("ov_sauce_opened_fed") };
-    }
-    if (fallbackPng) return fallbackDone();
-    if (!feed?.tabId) {
-      try {
-        await ctxSend({ type: "open-tab", url: "https://saucematch.com/reverse-porn-video-search" });
-      } catch {}
-    }
-    return { ok: false, error: t("ov_sauce_clip_failed", { error: feed?.error || "feed" }) };
-  } catch (e) {
-    return { ok: false, error: t("ov_sauce_clip_failed", { error: String(e?.message || e) }) };
-  }
-}
 
 function openSearchEngine(engine, imageUrl) {
   try {
@@ -2350,11 +2282,6 @@ function overlayButtonsFor(el) {
         // El frame se captura en canvas (sin URL pública): caso B con aviso.
         confirmUploadThenSearch(el, sourceEl, t("ov_what_frame"));
       },
-    });
-    btns.push({
-      icon: overlayIcon("search"),
-      label: t("ov_search_video_source"),
-      action: () => sauceMatchFromVideo(el, url),
     });
   } else if (type === "audio") {
     btns.push({
