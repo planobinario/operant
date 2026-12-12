@@ -70,24 +70,23 @@ const all = sources.map((s) => s.text).join("\n");
 // permiso que sí se usa, y el equipo acabaría borrándolo.
 
 const PERMISSION_API = {
-  storage: /\bchrome\.storage\./,
-  sidePanel: /\bchrome\.sidePanel\./,
-  downloads: /\bchrome\.downloads\./,
-  webRequest: /\bchrome\.webRequest\./,
-  webNavigation: /\bchrome\.webNavigation\./,
+  storage: /\bchrome\.storage\??\./,
+  sidePanel: /\bchrome\.sidePanel\??\./,
+  downloads: /\bchrome\.downloads\??\./,
+  webRequest: /\bchrome\.webRequest\??\./,
+  webNavigation: /\bchrome\.webNavigation\??\./,
   nativeMessaging: /\bchrome\.runtime\.connectNative\b/,
   declarativeNetRequest: /\bchrome\.declarativeNetRequest\b/,
-  scripting: /\bchrome\.scripting\./,
+  scripting: /\bchrome\.scripting\??\./,
   contextMenus: /\bchrome\.contextMenus\b/,
-  offscreen: /\bchrome\.offscreen\./,
+  offscreen: /\bchrome\.offscreen\??\./,
   tabCapture: /\bchrome\.tabCapture\b/,
-  cookies: /\bchrome\.cookies\./,
+  cookies: /\bchrome\.cookies\??\./,
   // activeTab no tiene API propia: su "uso" es pedirlo en permissions.request/contains.
   activeTab: /["']activeTab["']/,
-  tabs: /\bchrome\.tabs\./,
+  tabs: /\bchrome\.tabs\??\./,
   clipboardWrite: /navigator\.clipboard\.write/,
-  offscreen: /\bchrome\.offscreen\./,
-  identity: /\bchrome\.identity\./,
+  identity: /\bchrome\.identity\??\./,
   geolocation: /\bgeolocation\b/,
 };
 
@@ -144,7 +143,7 @@ const API_REQUIRES_PERMISSION = {
 
 const usedApiNamespaces = new Set();
 for (const s of sources) {
-  for (const m of s.text.matchAll(/\bchrome\.([a-zA-Z][a-zA-Z0-9]*)\./g)) {
+  for (const m of s.text.matchAll(/\bchrome\.([a-zA-Z][a-zA-Z0-9]*)\??\./g)) {
     usedApiNamespaces.add(`chrome.${m[1]}`);
   }
 }
