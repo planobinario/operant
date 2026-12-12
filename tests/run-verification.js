@@ -720,9 +720,15 @@ const publicCases = [
   // Sonda de auditoría de red en el service worker. Distingue "webRequest no
   // vio la petición" de "la vio y el item se degradó al fusionar con el del
   // DOM": son fallos opuestos y el mensaje del caso no los distinguía.
-  await evalSw(
-    sw,
-    `(() => {
+  // El contexto del SW puede no existir aun al encontrar su target (MV3 lo
+  // crea perezoso; bajo carga la sonda corria en vacio: "chrome is not
+  // defined"). Reintentar acotado hasta que el contexto este vivo.
+  let probeOk = false;
+  for (let attempt = 0; attempt < 24 && !probeOk; attempt++) {
+    try {
+      await evalSw(
+        sw,
+        `(() => {
   if (self.__operantNetLog) return "ya instalado";
   self.__operantNetLog = [];
   chrome.webRequest.onBeforeRequest.addListener(
@@ -732,7 +738,13 @@ const publicCases = [
   );
   return "ok";
 })()`
-  );
+      );
+      probeOk = true;
+    } catch {
+      await sleep(500);
+    }
+  }
+  if (!probeOk) throw new Error("el contexto del service worker no desperto en 12s");
 
   const all = [];
   for (const c of cases) all.push(await runCase(browser, sw, c));
