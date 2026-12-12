@@ -204,6 +204,7 @@ material de revisión para las tiendas.
 | `declarativeNetRequest` | Reglas efímeras de cabeceras para descargas protegidas por anti-hotlinking. **Solo Chromium**: el paquete de Firefox no lo declara porque Gecko no tiene esa API. |
 | `scripting` | Reinyección del script de contenido cuando la extensión se recarga, para no dejar pestañas a medias. |
 | `contextMenus` | «Descargar con Operant» / «Abrir panel» en el clic derecho sobre medios y enlaces. |
+| `offscreen` | Documento oculto que entrega descargas blob con el nombre correcto (Chrome ignora `filename` en blob/data). Solo Chromium. |
 | `tabCapture` + `activeTab` (**opcionales**) | Grabación de pantalla de la pestaña como fallback sin stream. Solo se piden al pulsar el botón de grabar pantalla; `activeTab` es temporal (solo pestaña activa, hasta navegar). |
 | `webNavigation` | Detectar cambios de URL y recargas, que es cuando hay que re-escanear. |
 | `host_permissions: <all_urls>` | Inyección del content script y análisis universal sin listas blancas restrictivas. |

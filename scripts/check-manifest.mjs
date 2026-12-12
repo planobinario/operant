@@ -79,6 +79,7 @@ const PERMISSION_API = {
   declarativeNetRequest: /\bchrome\.declarativeNetRequest\b/,
   scripting: /\bchrome\.scripting\./,
   contextMenus: /\bchrome\.contextMenus\b/,
+  offscreen: /\bchrome\.offscreen\./,
   tabCapture: /\bchrome\.tabCapture\b/,
   cookies: /\bchrome\.cookies\./,
   // activeTab no tiene API propia: su "uso" es pedirlo en permissions.request/contains.
@@ -191,6 +192,7 @@ const API_MIN_CHROME = {
   "chrome.downloads.onDeterminingFilename": 73,
   "chrome.tabCapture.capture": 32,
   "chrome.i18n.getMessage": 32,
+  "chrome.offscreen.createDocument": 109,
   "chrome.contextMenus.create": 32,
   "chrome.contextMenus.onClicked": 32,
   // Red.

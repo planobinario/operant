@@ -14,7 +14,8 @@
     "nativeMessaging",
     "declarativeNetRequest",
     "scripting",
-    "contextMenus"
+    "contextMenus",
+    "offscreen"
   ],
   "optional_permissions": [
     "cookies",

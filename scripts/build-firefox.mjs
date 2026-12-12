@@ -67,7 +67,7 @@ if (manifest.side_panel?.default_path) {
 // lo protege (`if (!chrome.declarativeNetRequest)`), así que quitarlo del
 // paquete es seguro: no cambia el comportamiento, solo deja de prometer algo que
 // Gecko no tiene.
-const CHROMIUM_ONLY_PERMISSIONS = ["declarativeNetRequest", "tabCapture"];
+const CHROMIUM_ONLY_PERMISSIONS = ["declarativeNetRequest", "tabCapture", "offscreen"];
 if (Array.isArray(manifest.permissions)) {
   manifest.permissions = manifest.permissions.filter((p) => !CHROMIUM_ONLY_PERMISSIONS.includes(p));
 }

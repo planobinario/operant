@@ -10,6 +10,8 @@ import { OperantMedia } from "./shared/media-core.js";
 // Construcción de filtros DNR (host sin escapar / URL exacta anclada):
 // lógica pura testeada en tests/unit/dnr-filter.test.js.
 import { buildDnrAuthTarget } from "./shared/dnr-filter.js";
+// Localización del item creado por el <a download> del documento offscreen.
+import { waitForNewDownload } from "./shared/download-match.js";
 // Ruta rápida HLS 100% en navegador (mismo motor que ejecuta el panel):
 // parseo m3u8 + fetch paralelo + AES-128 (WebCrypto) + concat fMP4/TS.
 import { HLSFast } from "./shared/hls-fast.js";
@@ -1285,9 +1287,120 @@ async function swFetchAndDownload(url, filename, pageUrl) {
   // lo que dice Content-Disposition, después el basename de la URL. Todos
   // pasan por el saneador.
   const name = safeDownloadName(filename || fileName, url, "", mime);
+  const viaOff = await deliverBytesViaOffscreen(bytes, mime, name);
+  if (viaOff) return viaOff;
   const dataUrl = bytesToDataUrl(bytes, mime);
   const downloadId = await chrome.downloads.download({ url: dataUrl, filename: name, conflictAction: "uniquify" });
   return monitorDownloadId(downloadId);
+}
+
+// Entrega con nombre honrado vía documento offscreen: en Chrome actual,
+// chrome.downloads.download() ignora `filename` para blob:/data: (genera
+// UUID + extensión del MIME; verificado). El SW no tiene DOM para un
+// <a download>, así que los bytes viajan al documento offscreen, que hace
+// el click con el nombre correcto; aquí se localiza el item creado (por
+// exclusión de ids + nombre/tamaño) y se monitoriza como siempre. Sin
+// offscreen (Firefox), los llamadores caen a la ruta data: clásica.
+let offscreenCreating = null;
+async function ensureOffscreenDocument() {
+  if (!chrome.offscreen?.createDocument) return false;
+  try {
+    const contexts = await chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] }).catch(() => []);
+    if (contexts && contexts.length) return true;
+  } catch {}
+  if (!offscreenCreating) {
+    offscreenCreating = chrome.offscreen
+      .createDocument({
+        url: "offscreen.html",
+        reasons: ["BLOBS"],
+        justification: "Entregar descargas blob con su nombre correcto: downloads.download ignora filename para blob:/data: en Chrome actual y un <a download> en un documento si lo honra.",
+      })
+      .finally(() => {
+        offscreenCreating = null;
+      });
+  }
+  try {
+    await offscreenCreating;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function deliverViaOffscreen(message, filename, size) {
+  if (!(await ensureOffscreenDocument())) return null;
+  const beforeIds = new Set((await chrome.downloads.search({ limit: 500 }).catch(() => [])).map((d) => d.id));
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage(message);
+  } catch {
+    return null;
+  }
+  if (!res?.ok) return null;
+  const item = await waitForNewDownload({
+    searchFn: () => chrome.downloads.search({ limit: 500 }),
+    beforeIds,
+    filename,
+    size: size || 0,
+    timeoutMs: 20000,
+  });
+  if (!item) return null;
+  return monitorDownloadId(item.id);
+}
+
+async function deliverBytesViaOffscreen(bytes, mime, filename) {
+  // Puerto (structured clone) y no sendMessage: el messaging clásico
+  // serializa a JSON y un Uint8Array llega como {} ("[object Object]",
+  // 15 bytes — medido en Chrome real). Por el puerto el ArrayBuffer
+  // llega intacto.
+  if (!(await ensureOffscreenDocument())) return null;
+  const beforeIds = new Set((await chrome.downloads.search({ limit: 500 }).catch(() => [])).map((d) => d.id));
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  const b64 = bytesToDataUrl(u8, mime || "application/octet-stream").split(",", 2)[1] || "";
+  const res = await new Promise((resolve) => {
+    let settled = false;
+    const done = (v) => {
+      if (settled) return;
+      settled = true;
+      resolve(v);
+    };
+    let port;
+    try {
+      port = chrome.runtime.connect({ name: "operant-deliver" });
+    } catch {
+      done(null);
+      return;
+    }
+    const timer = setTimeout(() => done(null), 30000);
+    port.onMessage.addListener((m) => {
+      clearTimeout(timer);
+      done(m);
+    });
+    port.onDisconnect.addListener(() => {
+      clearTimeout(timer);
+      done(null);
+    });
+    try {
+      port.postMessage({ b64, mime, filename });
+    } catch {
+      clearTimeout(timer);
+      done(null);
+    }
+  });
+  if (!res?.ok) return null;
+  const item = await waitForNewDownload({
+    searchFn: () => chrome.downloads.search({ limit: 500 }),
+    beforeIds,
+    filename,
+    size: bytes?.byteLength || 0,
+    timeoutMs: 20000,
+  });
+  if (!item) return null;
+  return monitorDownloadId(item.id);
+}
+
+function deliverUrlViaOffscreen(url, filename) {
+  return deliverViaOffscreen({ type: "operant-deliver-url", url, filename }, filename, 0);
 }
 
 // Revoca un blob URL cuando la descarga que lo consume ha TERMINADO, no cuando
@@ -1717,8 +1830,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // partir de Content-Disposition cuando el servidor lo propone.
       const { bytes, mime, fileName } = await swFetchAsDataUrl(url, pageUrlOfSender, 128 * 1024 * 1024);
       if (bytes.byteLength === 0) throw new Error("El servidor no devolvió datos");
-      const objUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
       const name = safeDownloadName(filename || fileName, url, "", mime);
+      const viaOff = await deliverBytesViaOffscreen(bytes, mime, name);
+      if (viaOff) {
+        if (!viaOff.ok) throw new Error(viaOff.error);
+        return viaOff;
+      }
+      const objUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
       const id = await chrome.downloads.download({ url: objUrl, filename: name, conflictAction: "uniquify" });
       const r = await monitorDownloadId(id);
       // El blob URL se revoca DESPUÉS de que la escritura termine, no con un
@@ -1748,6 +1866,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const name = safeDownloadName(msg.filename, "", "png");
       (async () => {
         try {
+          const viaOff = await deliverUrlViaOffscreen(msg.dataUrl, name);
+          if (viaOff) {
+            sendResponse(viaOff);
+            return;
+          }
           const id = await chrome.downloads.download({ url: msg.dataUrl, filename: name, conflictAction: "uniquify" });
           sendResponse(await monitorDownloadId(id));
         } catch (e) {
@@ -1805,6 +1928,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     (async () => {
       try {
+        const viaOff = await deliverBytesViaOffscreen(bytes, mime, name);
+        if (viaOff) {
+          sendResponse({ ok: !!viaOff.ok, error: viaOff.ok ? undefined : viaOff.error });
+          return;
+        }
         const dataUrl = bytesToDataUrl(bytes, mime);
         await chrome.downloads.download({ url: dataUrl, filename: name, conflictAction: "uniquify" });
         sendResponse({ ok: true });
@@ -2375,9 +2503,12 @@ async function swFastHls(url, filename, tabId) {
       url,
       result.kind === "ts" ? "ts" : "mp4"
     );
-    const dataUrl = bytesToDataUrl(bytes, mime);
-    const downloadId = await chrome.downloads.download({ url: dataUrl, filename: name, conflictAction: "uniquify" });
-    const delivered = await monitorDownloadId(downloadId); // honesto hasta el final
+    let delivered = await deliverBytesViaOffscreen(bytes, mime, name);
+    if (!delivered) {
+      const dataUrl = bytesToDataUrl(bytes, mime);
+      const downloadId = await chrome.downloads.download({ url: dataUrl, filename: name, conflictAction: "uniquify" });
+      delivered = await monitorDownloadId(downloadId); // honesto hasta el final
+    }
     if (!delivered.ok) throw new Error(delivered.error);
     const mb = (result.bytes / 1048576).toFixed(1);
     // Verificación honesta de pista de audio (las cajas moov/trak van al

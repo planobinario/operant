@@ -62,6 +62,7 @@ Los permisos se piden **por función**, no "porque sí".
 | `declarativeNetRequest` | Reenviar tu `Referer` (y `Cookie` si lo autorizas) al descargar, para no ser rechazado por CDs con anti-hotlink | Solo al descargar. **No existe en Firefox: el paquete de Firefox no lo declara.** |
 | `scripting` | Reinyectar el script de contenido si la extensión se recarga | Automático |
 | `contextMenus` | Entradas «Descargar con Operant» / «Abrir panel» en el menú del clic derecho sobre imágenes, vídeos, audio y enlaces | Solo cuando haces clic en el menú |
+| `offscreen` | Un documento oculto que entrega los ficheros con su nombre correcto (Chrome ignora el nombre en descargas `blob:`/`data:`; el enlace de descarga del documento sí lo honra). Solo Chromium: el paquete de Firefox no lo declara | Al descargar desde el overlay/SW |
 | `tabCapture` + `activeTab` (opcionales) | Grabar la pantalla de la pestaña como fallback cuando no hay stream descargable. `tabCapture` es la captura en sí; `activeTab` (temporal, solo para la pestaña activa y hasta que navegues) es lo que Chrome exige para invocarla. Solo se piden al pulsar el botón de grabación; sin concederlos, el resto funciona igual | Solo durante la grabación que tú inicias |
 | `<all_urls>` (acceso de red) | Leer el tamaño de un recurso y descargarlo | Al descargar o measuring |
 | `cookies` (**opcional**) | Reenviar tus cookies al descargar, cuando el sitio exige sesión | **Solo si lo aceptas en el diálogo.** Puedes rechazarlo y la extensión sigue funcionando |

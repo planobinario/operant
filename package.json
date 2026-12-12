@@ -16,7 +16,7 @@
     "lint": "node scripts/check-syntax.mjs",
     "lint:js": "eslint src scripts tests",
     "lint:web-ext": "web-ext lint --source-dir=./src --warnings-as-errors",
-    "test:unit": "node --test tests/unit/filename.test.js tests/unit/icons.test.js tests/unit/media-core.test.js tests/unit/hls-fast.test.js tests/unit/extension-id.test.js tests/unit/native-protocol.test.js tests/unit/privacy-claims.test.js tests/unit/packaging.test.js tests/unit/context-menu.test.js tests/unit/i18n.test.js tests/unit/i18n-ui.test.js tests/unit/dash-fast.test.js tests/unit/fs-target.test.js tests/unit/filter-logic.test.js tests/unit/dnr-filter.test.js",
+    "test:unit": "node --test tests/unit/filename.test.js tests/unit/icons.test.js tests/unit/media-core.test.js tests/unit/hls-fast.test.js tests/unit/extension-id.test.js tests/unit/native-protocol.test.js tests/unit/privacy-claims.test.js tests/unit/packaging.test.js tests/unit/context-menu.test.js tests/unit/i18n.test.js tests/unit/i18n-ui.test.js tests/unit/dash-fast.test.js tests/unit/fs-target.test.js tests/unit/filter-logic.test.js tests/unit/dnr-filter.test.js tests/unit/download-match.test.js",
     "test": "npm run lint && npm run test:unit && npm run check:manifest && npm run check:secrets && npm run key:verify && node scripts/check-version.mjs && npm run check:vendor",
     "test:verify": "node tests/run-verification.js",
     "test:verify:public": "node tests/run-verification.js --public",

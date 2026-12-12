@@ -239,6 +239,7 @@ describe("PRIVACY.md 3 - la tabla de permisos es la real", () => {
     "declarativeNetRequest",
     "scripting",
     "contextMenus",
+    "offscreen",
   ];
   const OPCIONALES = ["cookies", "tabCapture", "activeTab"];
 

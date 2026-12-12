@@ -25,6 +25,8 @@ import { itemPassesFilters } from "../shared/filter-logic.js";
 // clásico — sus `export` lo invalidarían como <script> (el global nunca
 // llegaba a existir y la rama FS de dlDeliver era código muerto).
 import { OperantFsTarget } from "../shared/fs-target.js";
+// Localización del item creado por <a download> (ver dlAnchorDownload).
+import { OperantDownloadMatch } from "../shared/download-match.js";
 // ÚNICA FUENTE DE VERDAD de nombres de archivo (compartida con el SW).
 import { sanitizeFileName, ensureExtension, zipEntryName, expandNamePattern } from "../shared/filename.js";
 
@@ -762,14 +764,12 @@ async function captureItemFrame(item, card, mime) {
 
 // Descarga el frame capturado (blob -> chrome.downloads).
 async function downloadFrame(blob, filename) {
-  const objUrl = URL.createObjectURL(blob);
   try {
-    await chrome.downloads.download({ url: objUrl, filename, conflictAction: "uniquify" });
-    statusText.textContent = `Frame guardado: ${filename}`;
+    await dlAnchorDownload(blob, filename);
+    statusText.textContent = t("frame_saved", { name: filename });
   } catch {
     statusText.textContent = t("frame_save_failed");
   }
-  setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
 }
 
 // Toast/feedback breve de confirmación (coherente con el diseño sobrio).
@@ -3023,22 +3023,14 @@ btnHistoryExport.addEventListener("click", async () => {
     data = {};
   }
   const blob = new Blob([JSON.stringify(data.history || [], null, 2)], { type: "application/json" });
-  const objUrl = URL.createObjectURL(blob);
-  await chrome.downloads.download({ url: objUrl, filename: "operant-history.json", conflictAction: "uniquify" });
-  setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+  await dlAnchorDownload(blob, "operant-history.json").catch(() => {});
 });
 
 btnExport.addEventListener("click", async () => {
   const items = sortedItems();
   const txt = items.map((it) => it.url).join("\n");
   const blob = new Blob([txt], { type: "text/plain" });
-  const objUrl = URL.createObjectURL(blob);
-  await chrome.downloads.download({
-    url: objUrl,
-    filename: `operant-urls-${Date.now()}.txt`,
-    conflictAction: "uniquify",
-  });
-  setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+  await dlAnchorDownload(blob, `operant-urls-${Date.now()}.txt`).catch(() => {});
   statusText.textContent = `${items.length} URLs exportadas.`;
 });
 
@@ -3124,9 +3116,7 @@ async function downloadOne(item, indicator = null) {
     try {
       if (/^blob:|^data:/.test(item.url)) {
         const blob = await fetch(item.url).then((r) => r.blob());
-        const objUrl = URL.createObjectURL(blob);
-        await chrome.downloads.download({ url: objUrl, filename: dlName, conflictAction: "uniquify" });
-        setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
+        await dlAnchorDownload(blob, dlName);
         statusText.textContent = t("st_completed", { name: dlName });
         recordHistory(item, dlName);
         if (indicator) indicator.success();
@@ -3307,9 +3297,7 @@ async function downloadOne(item, indicator = null) {
     try {
       if (/^blob:|^data:/.test(item.url)) {
         const blob = await fetch(item.url).then((r) => r.blob());
-        const objUrl = URL.createObjectURL(blob);
-        await chrome.downloads.download({ url: objUrl, filename: dlName, conflictAction: "uniquify" });
-        setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
+        await dlAnchorDownload(blob, dlName);
       } else {
         await chrome.downloads.download({ url: item.url, filename: dlName, conflictAction: "uniquify" });
       }
@@ -4412,6 +4400,51 @@ btnClearFsDir.addEventListener("click", async () => {
   await OperantFsTarget.clearDirHandle();
 });
 
+// Entrega blob con nombre HONRADO por Chrome: en las versiones actuales,
+// chrome.downloads.download() ignora `filename` para URLs blob:/data:
+// (genera UUID + extensión del MIME — un File sin tipo acaba en ".txt",
+// verificado). Un <a download> en este documento sí honra el nombre. El
+// item creado se localiza por exclusión de ids + nombre/tamaño y se
+// monitoriza como siempre; si no aparece, respaldo al gestor clásico.
+async function dlAnchorDownload(blob, filename) {
+  const objUrl = URL.createObjectURL(blob);
+  let revoked = false;
+  const revoke = () => {
+    if (!revoked) {
+      revoked = true;
+      URL.revokeObjectURL(objUrl);
+    }
+  };
+  try {
+    const beforeIds = new Set((await chrome.downloads.search({ limit: 500 }).catch(() => [])).map((d) => d.id));
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    const item = await OperantDownloadMatch.waitForNewDownload({
+      searchFn: () => chrome.downloads.search({ limit: 500 }),
+      beforeIds,
+      filename,
+      size: blob.size || 0,
+      timeoutMs: 15000,
+    });
+    if (item) {
+      const r = await monitorDownload(item.id);
+      if (!r.ok) throw new Error(r.error || "descarga interrumpida");
+      return { id: item.id, filename: r.filename || item.filename, bytes: r.bytes };
+    }
+    const id = await chrome.downloads.download({ url: objUrl, filename, conflictAction: "uniquify" });
+    const r = await monitorDownload(id);
+    if (!r.ok) throw new Error(r.error || "descarga interrumpida");
+    return { id, filename: r.filename, bytes: r.bytes };
+  } finally {
+    setTimeout(revoke, 3000);
+  }
+}
+
 async function dlDeliver(blob, job) {
   // Carpeta destino elegida (FS Access): si el permiso sigue concedido, el
   // fichero va ahí en vez del gestor de descargas. Sin gesto en este punto
@@ -4425,39 +4458,20 @@ async function dlDeliver(blob, job) {
       return;
     }
   }
-  const objUrl = URL.createObjectURL(blob);
-  try {
-    const downloadId = await chrome.downloads.download({ url: objUrl, filename: job.name, conflictAction: "uniquify" });
-    // Honestidad: "done" solo al completar de verdad, no al iniciar la
-    // descarga. El blob URL se revoca tras el estado terminal (antes un
-    // temporizador de pared de 60 s podía revocar a mitad de escritura).
-    const r = await monitorDownload(downloadId);
-    if (!r.ok) throw new Error(r.error || "descarga interrumpida");
-    if (r.filename) {
-      // El nombre final en disco (Chrome puede haber uniquificado): se
-      // conserva para historial y mensajes.
-      job.finalName = r.filename.split(/[\\/]/).pop();
-    }
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
-  }
+  // Honestidad: "done" solo al completar de verdad (monitor dentro de
+  // dlAnchorDownload), y el nombre final es el real en disco.
+  const r = await dlAnchorDownload(blob, job.name);
+  if (r?.filename) job.finalName = OperantDownloadMatch.basenameOfPath(r.filename);
 }
 
 // Entrega de un blob capturado por el SW (anti-hotlink) al gestor de descargas.
 // El panel tiene URL.createObjectURL (el SW de MV3 no) y chrome.downloads.
 async function dlDeliverBlob(blob, name) {
-  const objUrl = URL.createObjectURL(blob);
-  try {
-    // El nombre venía sin sanear por este sink legacy: mismo saneador que
-    // todas las demás rutas de descarga.
-    const safe = sanitizeFileName(name || "descarga", { fallback: "descarga" });
-    const filename = /\.\w+$/.test(safe) ? safe : `${safe}.mp4`;
-    const downloadId = await chrome.downloads.download({ url: objUrl, filename, conflictAction: "uniquify" });
-    const r = await monitorDownload(downloadId);
-    if (!r.ok) throw new Error(r.error || "descarga interrumpida");
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
-  }
+  // El nombre venía sin sanear por este sink legacy: mismo saneador que
+  // todas las demás rutas de descarga.
+  const safe = sanitizeFileName(name || "descarga", { fallback: "descarga" });
+  const filename = /\.\w+$/.test(safe) ? safe : `${safe}.mp4`;
+  await dlAnchorDownload(blob, filename);
 }
 
 // Construye el zip con exactamente las URLs dadas (selección si la hay,
@@ -4534,9 +4548,7 @@ async function downloadZip() {
   }
 
   try {
-    const objUrl = URL.createObjectURL(blob);
-    await chrome.downloads.download({ url: objUrl, filename: "operant.zip", conflictAction: "uniquify" });
-    setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+    await dlAnchorDownload(blob, "operant.zip");
     statusText.textContent = t("st_zip_created", { ok: okCount, failed: failCount ? t("zip_failed_suffix", { n: failCount }) : "", skipped: skipped ? t("zip_skipped_suffix", { n: skipped }) : "" });
   } catch {
     statusText.textContent = t("err_zip_generate");
