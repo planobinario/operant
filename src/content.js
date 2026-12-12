@@ -1517,13 +1517,13 @@ function overlayAllowedFor(loc) {
 
 function loadOverlayPrefs() {
   try {
-    chrome.storage.local.get(["overlayEnabled", "overlayBlacklist", "overlayMinSize", "overlayIgnoreSvg"], (data) => {
+    chrome.storage.local.get(["overlayEnabled", "overlayBlacklist", "overlayMinSize", "overlayIgnoreSvg"]).then((data) => {
       overlayEnabled = data.overlayEnabled !== false;
       overlayDomainBlacklist = Array.isArray(data.overlayBlacklist) ? data.overlayBlacklist : [];
       const min = Number(data.overlayMinSize);
       overlayMinSize = Number.isFinite(min) && min >= 0 ? min : 0;
       overlayIgnoreSvg = data.overlayIgnoreSvg !== false;
-    });
+    }).catch(() => {});
   } catch {
     /* storage no disponible */
   }
@@ -2450,7 +2450,11 @@ function showPageOverlay(el) {
     if (i === 0) btn.classList.add("operant-ov-primary");
     let indicator = null;
     const DLInd = window.OperantDLIndicator || window.NTDLIndicator;
-    if (i === 0 && DLInd && b.label.startsWith("Descargar")) {
+    // Sin comprobar el texto del label: con i18n el botón primario es el
+    // primero por construcción (overlayButtonsFor pone descargar primero
+    // en imagen/vídeo/audio), y atar el indicador a "Descargar…" lo
+    // desactivaba en inglés ("Download…").
+    if (i === 0 && DLInd) {
       // Indicador dentro del botón: idle (flecha) → anillo → check.
       indicator = new DLInd(btn, { size: "sm" });
       btn.classList.add("operant-dl-host");

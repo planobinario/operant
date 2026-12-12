@@ -1335,24 +1335,6 @@ input[type="text"]:focus {
   flex-wrap: wrap;
 }
 
-.card-actions {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-}
-
-.card-actions .icon-btn {
-  width: 24px;
-  height: 22px;
-  font-size: 11px;
-}
-
-.card-actions .chip-btn {
-  flex: 1;
-  font-size: var(--fs-xs);
-  padding: 3px 4px;
-}
-
 /* Acciones rápidas por card (grid/masonry): esquina superior izquierda,
    ligeramente hacia el centro (10px del borde), visible al hover/focus o
    si la card está seleccionada. Transición suave de aparición. */
@@ -1376,10 +1358,28 @@ input[type="text"]:focus {
   transform: translateY(0) scale(1);
 }
 
+/* Altura de fila unificada: en cabecera y en barras de herramientas de
+   diálogo, todo botón (icono o pill) mide 28px de alto — medido antes:
+   pills a 24-26px junto a iconos de 28px se veían desalineados. */
+header.topbar .chip-btn,
+.lb-tools .chip-btn {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.lb-tools .chip-btn {
+  min-width: 28px;
+}
+
 .card-actions-overlay .icon-btn,
 .lc-toolbar .quick-btn {
-  width: 26px;
-  height: 24px;
+  /* Token único de botón icono: 28×28 como el resto de toolbars. Antes
+     26×24: esta regla (más específica y tardía) ganaba a .icon-btn y el
+     botón de descarga se veía más pequeño que sus hermanos en la misma
+     fila — medido en Chrome: 26×24 frente a 28×28. */
+  width: 28px;
+  height: 28px;
   font-size: 12px;
   background: var(--scrim-strong);
   border-color: rgba(255, 255, 255, 0.3);
