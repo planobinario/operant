@@ -1910,6 +1910,14 @@ function hoverAcquire(item) {
   if (entry) {
     hoverCache.delete(item.url);
     hoverCache.set(item.url, entry); // refrescar recencia
+    // Retomar en el fotograma pausado al salir (si la card se re-renderizo,
+    // el objeto item es otro: la posicion vive en el item cacheado).
+    const resumeAt = item._pausedAt ?? entry.item?._pausedAt;
+    try {
+      if (resumeAt > 0 && isFinite(entry.v.currentTime) && Math.abs(entry.v.currentTime - resumeAt) > 0.05) {
+        entry.v.currentTime = resumeAt;
+      }
+    } catch { /* sin seek posible: reproduce desde donde este */ }
     return entry;
   }
   const v = document.createElement("video");
@@ -1995,19 +2003,18 @@ function setupVideoHover(card, thumb, item) {
     if (!current) return;
     const v = current.v;
     current = null;
-    // Congelar el frame como poster ANTES de pausar (esto es lo que el
-    // diseño siempre prometió y stop() nunca hizo): sin frame utilizable y
-    // con poster ya existente, el player en pausa solo taparía la imagen
-    // con negro — se desmonta y el poster queda visible. Sin poster ni
-    // frame, el player queda montado en pausa como hasta ahora.
-    const froze = freezeVideoToPoster(item, v, thumb);
+    // Al salir: PAUSA y fotograma actual visible (política preferida sobre
+    // volver al póster: el usuario estaba viendo ESE frame). El freeze a
+    // póster se mantiene como seguro para la expulsión LRU/re-render (si el
+    // elemento acaba destruido, la card conserva una preview), pero el
+    // player NO se desmonta: queda en pausa enseñando su fotograma, sin
+    // barra de controles (vuelve al entrar el hover). Si nunca llegó frame,
+    // invisible sobre poster/placeholder (nunca negro).
+    freezeVideoToPoster(item, v, thumb);
     try { v.pause(); } catch {}
-    // Si el player queda montado en pausa, que se vea su frame si lo tiene;
-    // si nunca llego frame, invisible sobre el placeholder (nunca negro).
+    try { if (isFinite(v.currentTime)) item._pausedAt = v.currentTime; } catch {}
     v.style.opacity = v.readyState >= 2 && v.videoWidth ? "1" : "0";
-    if (froze || item.thumb) {
-      try { v.remove(); } catch {}
-    }
+    try { v.controls = false; } catch {}
   };
   card.addEventListener(
     "mouseenter",
@@ -2022,6 +2029,7 @@ function setupVideoHover(card, thumb, item) {
       // fundido cuando el frame esta presentado; debajo quedan el poster o
       // el placeholder hasta ese instante. El placeholder ya no se borra al
       // entrar: solo al revelar.
+      v.controls = true; // la barra de controles solo existe durante el hover
       v.style.opacity = "0";
       thumb.appendChild(v);
       const tryPlay = () => {
