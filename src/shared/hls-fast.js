@@ -559,19 +559,53 @@
       streamSink = null,
     } = opts || {};
 
+    // Escalera referer/credenciales + timeout por intento (medido en CDNs
+    // reales: con el Referer chrome-extension:// del fetch dan 403; sin
+    // referer dan 206; otros exigen el de la pagina via DNR). Modos en
+    // orden: sin-referer con cookies → por defecto (la regla DNR puede
+    // reescribir el referer) → sin cookies sin-referer → sin cookies. Solo
+    // se escala ante 401/403 o error de red; el resto se devuelve tal cual.
+    // El timeout acota cada intento: un fetch colgado ya no puede dejar el
+    // job en "descargando" para siempre (antes no habia cota temporal).
+    const fetchModes = [
+      { credentials: "include", cache: "force-cache", referrerPolicy: "no-referrer" },
+      { credentials: "include", cache: "force-cache" },
+      { credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" },
+      { credentials: "omit", cache: "no-store" },
+    ];
     const doFetch = async (u, o = {}) => {
-      if (beforeFetch) await beforeFetch(u);
       // El AbortSignal del llamador se propaga a fetch: cancelar ahora sí
       // cancela los fetch en vuelo (antes solo se comprobaba entre intentos).
-      const withSignal = signal && !o.signal ? { ...o, signal } : o;
-      try {
-        return await fetchImpl(u, { credentials: "include", cache: "force-cache", ...withSignal });
-      } catch (e) {
-        if (signal?.aborted) throw e;
-        // Petición credencial cross-origin rechazada (CDN sin CORS de
-        // cookies): reintentar sin credenciales antes de rendirse.
-        return await fetchImpl(u, { credentials: "omit", cache: "no-store", ...withSignal });
+      const callerSignal = o.signal || signal;
+      let lastRes = null;
+      let lastErr = null;
+      for (let mi = 0; mi < fetchModes.length; mi++) {
+        const mode = fetchModes[mi];
+        // La regla DNR de referer se instala SOLO desde el modo por defecto:
+        // hacerlo antes reescribiria el Referer tambien en el modo
+        // sin-referer, devolviendo el 403 que ese modo precisamente evita.
+        if (mi === 1 && beforeFetch) await beforeFetch(u);
+        const opts = { ...mode, ...o, credentials: mode.credentials };
+        if (o.cache === undefined) opts.cache = mode.cache;
+        if (mode.referrerPolicy && o.referrerPolicy === undefined) opts.referrerPolicy = mode.referrerPolicy;
+        if (callerSignal) opts.signal = callerSignal;
+        let timer = null;
+        try {
+          const res = await Promise.race([
+            fetchImpl(u, opts),
+            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout 30s")), 30000); }),
+          ]);
+          lastRes = res;
+          if (res.ok || ![401, 403].includes(res.status)) return res;
+        } catch (e) {
+          if (callerSignal?.aborted) throw e;
+          lastErr = e;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       }
+      if (lastRes) return lastRes;
+      throw lastErr || new Error("fetch fallido");
     };
 
     const aborted = () => signal && signal.aborted;
@@ -812,14 +846,45 @@
       hasAudio = null, // calculado por downloadHls antes de delegar (detección en el init)
     } = opts || {};
 
+    // Misma escalera referer/credenciales + timeout que downloadHls (ver
+    // alli el porqué medido): sin-referer → defecto (DNR) → sin cookies.
+    const fetchModes = [
+      { credentials: "include", cache: "force-cache", referrerPolicy: "no-referrer" },
+      { credentials: "include", cache: "force-cache" },
+      { credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" },
+      { credentials: "omit", cache: "no-store" },
+    ];
     const doFetch = async (u, o = {}) => {
-      if (beforeFetch) await beforeFetch(u);
-      try {
-        return await fetchImpl(u, { credentials: "include", cache: "force-cache", ...(signal && !o.signal ? { signal } : {}), ...o });
-      } catch (e) {
-        // Credenciales cross-origin rechazadas: reintentar sin cookies.
-        return await fetchImpl(u, { credentials: "omit", cache: "no-store", ...(signal && !o.signal ? { signal } : {}), ...o });
+      const callerSignal = o.signal || signal;
+      let lastRes = null;
+      let lastErr = null;
+      for (let mi = 0; mi < fetchModes.length; mi++) {
+        const mode = fetchModes[mi];
+        // La regla DNR de referer se instala SOLO desde el modo por defecto:
+        // hacerlo antes reescribiria el Referer tambien en el modo
+        // sin-referer, devolviendo el 403 que ese modo precisamente evita.
+        if (mi === 1 && beforeFetch) await beforeFetch(u);
+        const opts = { ...mode, ...o, credentials: mode.credentials };
+        if (o.cache === undefined) opts.cache = mode.cache;
+        if (mode.referrerPolicy && o.referrerPolicy === undefined) opts.referrerPolicy = mode.referrerPolicy;
+        if (callerSignal) opts.signal = callerSignal;
+        let timer = null;
+        try {
+          const res = await Promise.race([
+            fetchImpl(u, opts),
+            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout 30s")), 30000); }),
+          ]);
+          lastRes = res;
+          if (res.ok || ![401, 403].includes(res.status)) return res;
+        } catch (e) {
+          if (callerSignal?.aborted) throw e;
+          lastErr = e;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       }
+      if (lastRes) return lastRes;
+      throw lastErr || new Error("fetch fallido");
     };
     const aborted = () => signal && signal.aborted;
     const throwIfAborted = () => {

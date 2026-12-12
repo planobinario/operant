@@ -154,6 +154,22 @@ async function hasCookiesPermission() {
 // hacia una URL o un host. `key` identifica la regla viva para poder retirarla.
 async function dnrInstallAuthRule(key, target, referer) {
   if (!chrome.declarativeNetRequest) return false;
+  // Refcount por clave: dos operaciones concurrentes sobre la misma URL/host
+  // compartian regla, y el finally de la primera la retiraba bajo la segunda
+  // (fetch sin referer a mitad de vuelo -> 403 intermitente medido). Mismo
+  // referer: se comparte; distinto referer: se sustituye la regla viva.
+  const wanted = referer || "";
+  const existing = dnrAuthRules.get(key);
+  if (existing) {
+    if (existing.referer === wanted) {
+      existing.refs++;
+      return true;
+    }
+    dnrAuthRules.delete(key);
+    try {
+      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [existing.id] });
+    } catch { /* se instala la nueva igualmente */ }
+  }
   const headers = [];
   if (referer) headers.push({ header: "Referer", operation: "set", value: referer });
   if (await hasCookiesPermission()) {
@@ -182,7 +198,7 @@ async function dnrInstallAuthRule(key, target, referer) {
         },
       ],
     });
-    dnrAuthRules.set(key, id);
+    dnrAuthRules.set(key, { id, referer: wanted, refs: 1 });
     return true;
   } catch (e) {
     console.log(`[operant-sw] DNR rule failed (${String(key).slice(0, 80)}): ${String(e?.message || e)}`);
@@ -192,11 +208,13 @@ async function dnrInstallAuthRule(key, target, referer) {
 
 async function dnrRemoveAuthRule(key) {
   if (!chrome.declarativeNetRequest) return;
-  const id = dnrAuthRules.get(key);
-  if (id === undefined) return;
+  const entry = dnrAuthRules.get(key);
+  if (!entry) return;
+  entry.refs--;
+  if (entry.refs > 0) return; // otra operacion concurrente aun la necesita
   dnrAuthRules.delete(key);
   try {
-    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id] });
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [entry.id] });
   } catch {
     /* la regla desaparece igualmente al cerrar el navegador */
   }
@@ -2019,6 +2037,78 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       ({ bytes, mime }) => sendResponse({ ok: true, dataUrl: bytesToDataUrl(bytes, mime), size: bytes.byteLength }),
       (e) => sendResponse({ ok: false, error: String(e?.message || e) })
     );
+    return true; // respuesta asíncrona
+  }
+  if (msg?.type === "fetch-range-data") {
+    // Rango acotado con Referer de la pagina (regla DNR exacta): ultimo
+    // peldaño de la escalera anti-403 para previews (cabecera/cola/segmento).
+    // Medido: hay CDN que dan 403 al Referer chrome-extension:// y exigen
+    // el de la pagina; este fetch es el unico camino que puede fijarlo.
+    const url = msg.url || "";
+    const pageUrl = msg.pageUrl || sender.tab?.url || "";
+    const start = Math.max(0, Math.floor(Number(msg.start) || 0));
+    const end = Math.floor(Number(msg.end));
+    if (!/^https?:/.test(url)) {
+      sendResponse({ ok: false, error: "URL no válida" });
+      return;
+    }
+    (async () => {
+      const ruleId = pageUrl ? await dnrSetAuthRule(url, pageUrl) : null;
+      try {
+        const ranged = Number.isFinite(end) && end >= start;
+        const headers = ranged ? { Range: `bytes=${start}-${end}` } : {};
+        const cap = ranged ? end - start + 1 + 1024 * 1024 : 32 * 1024 * 1024;
+        const res = await fetch(url, {
+          headers,
+          credentials: "include",
+          cache: "no-store",
+          ...(pageUrl ? { referrer: pageUrl, referrerPolicy: "unsafe-url" } : { referrerPolicy: "no-referrer" }),
+          signal: AbortSignal.timeout(30000),
+        });
+        if (!res.ok && res.status !== 206) {
+          sendResponse({ ok: false, status: res.status });
+          return;
+        }
+        let total = null;
+        const cr = res.headers.get("content-range");
+        const m = cr && /bytes \d+-\d+\/(\d+)/.exec(cr);
+        if (m) total = Number(m[1]);
+        const declared = Number(res.headers.get("content-length") || 0);
+        if (res.status === 200 && declared > cap) {
+          try { await res.body?.cancel(); } catch { /* cortado */ }
+          sendResponse({ ok: false, status: 200, error: "range-ignored" });
+          return;
+        }
+        let bytes;
+        const reader = res.body?.getReader();
+        if (reader) {
+          const chunks = [];
+          let got = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            got += value.length;
+            if (got > cap) {
+              try { await reader.cancel(); } catch { /* cortado */ }
+              sendResponse({ ok: false, status: res.status, error: "cap" });
+              return;
+            }
+            chunks.push(value);
+          }
+          bytes = new Uint8Array(got);
+          let off = 0;
+          for (const c of chunks) { bytes.set(c, off); off += c.length; }
+        } else {
+          bytes = new Uint8Array(await res.arrayBuffer());
+        }
+        const mime = res.headers.get("content-type") || "application/octet-stream";
+        sendResponse({ ok: true, status: res.status, total, dataUrl: bytesToDataUrl(bytes, mime) });
+      } catch (e) {
+        sendResponse({ ok: false, error: String(e?.message || e) });
+      } finally {
+        if (ruleId) await dnrClearAuthRule(url);
+      }
+    })();
     return true; // respuesta asíncrona
   }
   if (msg?.type === "capture-in-page") {

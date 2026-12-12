@@ -390,7 +390,11 @@ describe("downloadHls — de extremo a extremo", () => {
     const r = await HLSFast.downloadHls({ url: "https://cdn.tld/hls/v.m3u8", fetchImpl, concurrency: 1 });
     assert.equal(new TextDecoder().decode(await bytesOf(r.blob)), plain.toString("utf8"));
     const keyCalls = calls.filter((c) => c.url.endsWith("k.bin")).map((c) => c.opts.credentials);
-    assert.deepEqual(keyCalls, ["include", "omit"], "la clave debe reintentar sin credenciales");
+    // Escalera referer/credenciales: primero con cookies (dos modos
+    // include: sin-referer y por defecto), al final sin credenciales.
+    assert.equal(keyCalls[0], "include", "la clave debe empezar con credenciales");
+    assert.equal(keyCalls[keyCalls.length - 1], "omit", "la clave debe reintentar sin credenciales");
+    assert.ok(keyCalls.length >= 2, "debe haber reintentos por la escalera");
   });
 
   test("la clave se reintenta ante un fallo transitorio", async () => {
