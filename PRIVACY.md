@@ -125,9 +125,12 @@ separada:
   pides al usar la función.
 
 Motores de búsqueda inversa disponibles: **Google Lens, Yandex, TinEye,
-IQDB, trace.moe y SauceNAO (anime)**. Cada uno recibe la URL de la imagen.
-SauceNAO es un buscador de fuentes de anime: su índice incluye contenido
-adulto, por eso va el último y etiquetado como «anime».
+IQDB, trace.moe, SauceNAO (anime) y SauceMatch (18+)**. Cada uno recibe la
+URL de la imagen, salvo SauceMatch —el buscador inverso de vídeo adulto de
+índice propio—, que no acepta URLs: recibe el frame que tú pegas (Ctrl+V)
+en su página. SauceNAO es un buscador de fuentes de anime (su índice
+incluye contenido adulto) y SauceMatch es un índice de sitios para adultos:
+por eso van los últimos, etiquetados, y solo se abren si los eliges.
 
 **Si no quieres que nada salga de tu equipo, no uses esta función.** El resto de
 Operant no envía contenido.

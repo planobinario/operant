@@ -1752,7 +1752,64 @@ const SEARCH_ENGINES = [
   // imagen para una herramienta generalista y ruido en revisión de tienda.
   // trace.moe cubre el mismo nicho (escena de anime) con presentación limpia.
   { name: "SauceNAO (anime)", url: (u) => `https://saucenao.com/search.php?url=${encodeURIComponent(u)}` },
+  // SauceMatch (18+): buscador inverso de VÍDEO adulto con índice propio
+  // (frames de previews de sitios para adultos). No acepta URL: trabaja con
+  // el fichero en el navegador (huella en cliente, sin subir el vídeo). Su
+  // vía limpia desde aquí es pegar el frame (Ctrl+V): clipboard:true marca
+  // el flujo especial en openSauceMatchClip. Etiquetado 18+ y el último:
+  // es contenido adulto buscado a propósito, no un buscador generalista.
+  { name: "SauceMatch (18+)", clipboard: true, url: () => "https://saucematch.com/reverse-porn-video-search" },
 ];
+
+// SauceMatch no acepta URL (sin endpoint público de búsqueda por URL):
+// fingerprinta el fichero en el navegador del usuario. El equivalente
+// limpio a "buscar por URL" del resto de motores es dejar el frame en el
+// portapapeles (su página acepta Ctrl+V) y abrir su buscador de clips.
+// Automatizar su API interna de huellas sería scraping contra sus términos
+// y frágil ante cualquier cambio suyo: no se hace.
+async function openSauceMatchClip(engine, imageUrl) {
+  try {
+    let blob = null;
+    try {
+      const res = await fetch(imageUrl);
+      if (res.ok) blob = await res.blob();
+    } catch {
+      /* CORS: cae al fetch del SW */
+    }
+    if (!blob || !/^image\//i.test(blob.type || "")) {
+      try {
+        blob = await fetchBlobViaSw(imageUrl);
+      } catch {
+        /* si tampoco: error honesto abajo */
+      }
+    }
+    if (!blob) throw new Error("sin imagen accesible");
+    let pngBlob = blob;
+    try {
+      const url = URL.createObjectURL(blob);
+      try {
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        canvas.getContext("2d").drawImage(img, 0, 0);
+        pngBlob = (await new Promise((res) => canvas.toBlob(res, "image/png"))) || blob;
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+      }
+    } catch {
+      pngBlob = blob;
+    }
+    const type = pngBlob.type || "image/png";
+    await navigator.clipboard.write([new ClipboardItem({ [type]: pngBlob })]);
+    toastMsg(t("ov_sauce_clip_copied"));
+  } catch (e) {
+    toastMsg(t("ov_sauce_clip_failed", { error: String(e?.message || e) }));
+  }
+  openSearchEngine(engine, imageUrl);
+}
 
 function openSearchEngine(engine, imageUrl) {
   try {
@@ -1898,7 +1955,7 @@ function searchMenuFor(imageUrl, sourceEl) {
   openOperantPopover(sourceEl, (pop) => {
     const title = document.createElement("div");
     title.className = "operant-pop-title";
-    title.textContent = "Buscar imagen similar";
+    title.textContent = t("ov_search_image_title");
     pop.appendChild(title);
     const list = document.createElement("div");
     list.className = "operant-pop-list";
@@ -1909,7 +1966,11 @@ function searchMenuFor(imageUrl, sourceEl) {
       item.textContent = eng.name;
       item.addEventListener("click", () => {
         closeOperantPopover();
-        openSearchEngine(eng, imageUrl);
+        if (eng.clipboard) {
+          openSauceMatchClip(eng, imageUrl).catch(() => {});
+        } else {
+          openSearchEngine(eng, imageUrl);
+        }
       });
       list.appendChild(item);
     }
@@ -2151,7 +2212,7 @@ function overlayButtonsFor(el) {
     });
     btns.push({
       icon: overlayIcon("search"),
-      label: "Buscar imagen similar",
+      label: t("ov_search_image_title"),
       popover: true, // abre popover: no marca busy ni oculta el overlay
       action: (sourceEl) => {
         // Caso A: URL pública -> menú directo. Caso B: blob/data -> aviso + subida.
@@ -2215,7 +2276,7 @@ function overlayButtonsFor(el) {
   } else if (type === "audio") {
     btns.push({
       icon: overlayIcon("audio"),
-      label: "Descargar audio",
+      label: t("ov_download_audio"),
       action: () => swAction({ type: "overlay-download", url, filename: "" }),
     });
   } else if (type === "file") {
