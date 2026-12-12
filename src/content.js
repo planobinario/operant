@@ -557,6 +557,12 @@ function scanImages() {
     if (content) add(content, "image");
   }
 
+  // 6b. <input type="image"> (botones-imagen de formularios)
+  for (const inp of qsaAll('input[type="image"]')) {
+    const s = inp.getAttribute("src");
+    if (s) add(s, "image", { w: inp.naturalWidth || inp.width || null, h: inp.naturalHeight || inp.height || null });
+  }
+
   // 7. <noscript> con <img> dentro (fallback de lazy-load)
   for (const ns of qsaAll("noscript")) {
     const raw = ns.textContent || ns.innerHTML || "";
@@ -799,7 +805,9 @@ function scanResourceTiming() {
   for (const e of entries) {
     const url = e.name || "";
     if (!/^https?:/i.test(url)) continue;
-    const kind = classify(url);
+    // Sin extension manda el iniciador: un <img> o un new Image() con URL
+    // firmada sin sufijo es una imagen aunque classify() no la reconozca.
+    const kind = classify(url) || (e.initiatorType === "img" ? "image" : null);
     if (kind) add(url, kind, { source: "resource" });
   }
 }
@@ -886,6 +894,15 @@ function scanDocumentTextUrls() {
       add(m[0], kind, { source: "html" });
       if (++hits >= 4000) break;
     }
+  }
+  // Rutas RELATIVAS entrecomilladas con extension de imagen (strings de JS:
+  // var u="/img/foto.jpg") — el regex absoluto anterior no las veia. Se
+  // resuelven contra la base del documento y comparten el tope de hits.
+  const reRel = /["']((?:\/|\.\/|\.\.\/)[^"'\s<>]+\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico|tiff?|heic|jxl)(?:\?[^\s"']*)?)["']/gi;
+  reRel.lastIndex = 0;
+  while ((m = reRel.exec(html)) && hits < 4000) {
+    add(m[1], "image", { source: "html", baseUrl: document.baseURI });
+    hits++;
   }
 }
 

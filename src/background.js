@@ -665,7 +665,13 @@ chrome.webRequest.onBeforeRequest.addListener(
       return;
     }
     if (!MEDIA_REQUEST_TYPES.has(details.type)) return;
-    const kind = classify(details.url);
+    // Sin extension clasificable, el TIPO de recurso decide: una peticion
+    // "image" es una imagen aunque la URL sea un token firmado sin sufijo
+    // (/media/12345/abc) — descartarla solo por la extension perdia esas
+    // imagenes de red (medido: fetch() y new Image() extensioless invisibles).
+    let kind = classify(details.url);
+    if (!kind && details.type === "image") kind = "image";
+    if (!kind && details.type === "media") kind = "video";
     if (!kind) return;
 
     const tab = ensureTab(details.tabId);
@@ -719,12 +725,46 @@ try {
     (details) => {
       if (details.tabId < 0 || !/^https?:/i.test(details.url)) return;
       let len = 0;
+      let ctype = "";
       for (const h of details.responseHeaders || []) {
-        if (h.name.toLowerCase() === "content-length") len = Number(h.value) || 0;
+        const name = h.name.toLowerCase();
+        if (name === "content-length") len = Number(h.value) || 0;
+        else if (name === "content-type") ctype = String(h.value || "").toLowerCase();
       }
       if (len > 0 && MEDIA_REQUEST_TYPES.has(details.type)) {
         cacheSetBounded(sizeCache, details.url.split("#")[0], Math.max(1, Math.round(len / 1024)));
       }
+      // Clasificacion por Content-Type: rescata medios sin extension en la
+      // URL (CDN firmadas, fetch()/XHR de imagenes, preloads) que ni la
+      // extension ni (a veces) el tipo de recurso identifican. Solo si la
+      // URL no clasifica sola y no existe ya en la pestaña.
+      if (!ctype || !MEDIA_REQUEST_TYPES.has(details.type) || classify(details.url)) return;
+      let kind = null;
+      if (ctype.startsWith("image/")) kind = "image";
+      else if (ctype.startsWith("video/") || ctype.includes("mpegurl") || ctype.includes("dash+xml")) kind = "video";
+      else if (ctype.startsWith("audio/")) kind = "audio";
+      if (!kind) return;
+      const tab = ensureTab(details.tabId);
+      const key = details.url.split("#")[0];
+      if (tab.seenNetwork.has(key)) return;
+      tab.seenNetwork.add(key);
+      if (tab.items.some((it) => it.url.split("#")[0] === key)) return;
+      const item = withSeq({
+        url: details.url,
+        type: kind,
+        ext: extOf(details.url),
+        domain: domainOf(details.url),
+        sizeKB: len > 0 ? Math.max(1, Math.round(len / 1024)) : null,
+        sizeUnknown: !(len > 0),
+        source: "network",
+        method: kind === "video" && (ctype.includes("mpegurl") || ctype.includes("dash+xml")) ? "manifest" : "network",
+      });
+      tab.items.push(item);
+      if (tab.items.length > MAX_ITEMS_PER_TAB) tab.items = trimTabItems(tab.items);
+      chrome.tabs.sendMessage(details.tabId, { type: "network-media", items: [item] }).catch(() => {});
+      if (!item.sizeKB) enrichSize(item);
+      updateBadge(details.tabId);
+      persistTab(details.tabId);
     },
     { urls: ["<all_urls>"] }
   );
