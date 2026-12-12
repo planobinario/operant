@@ -665,6 +665,9 @@ chrome.webRequest.onBeforeRequest.addListener(
       return;
     }
     if (!MEDIA_REQUEST_TYPES.has(details.type)) return;
+    // El favicon es cromo del navegador (pestana), no una imagen de la
+    // pagina: contarlo inflaba el conteo con ruido ajeno al contenido.
+    if (/(?:^|\/)favicon\.ico(?:[?#]|$)/i.test(details.url)) return;
     // Sin extension clasificable, el TIPO de recurso decide: una peticion
     // "image" es una imagen aunque la URL sea un token firmado sin sufijo
     // (/media/12345/abc) — descartarla solo por la extension perdia esas

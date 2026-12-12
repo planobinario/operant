@@ -153,7 +153,14 @@ function normalize(url, baseUrl) {
   const trimmed = url.trim();
   if (trimmed.startsWith("data:")) {
     if (trimmed.startsWith("data:image/")) {
-      // Excluir tracking pixels 1x1, spacers transparentes y data URIs minúsculas (< 250 caracteres)
+      // Excluir tracking pixels 1x1, spacers transparentes y data URIs minúsculas (< 250 caracteres).
+      // Excepcion: los SVG inline de iconos son imagenes legitimas aunque
+      // cortos (un icono svg ronda 100-250 caracteres); el piso es 40 para
+      // no admitir basurilla tipo <svg></svg> vacio.
+      if (trimmed.startsWith("data:image/svg+xml")) {
+        if (trimmed.length < 40) return null;
+        return trimmed;
+      }
       if (trimmed.length < 250) return null;
       return trimmed;
     }
@@ -795,6 +802,26 @@ function scanBackgroundImages(candidates = null, baseDone = 0, targetTotal = 0) 
 // ============================================================================
 
 // 1. Recursos registrados por el navegador (Performance API).
+// Clasificacion de UNA entrada RT: extension manda; sin extension decide el
+// Content-Type real de la respuesta (Chrome lo expone en la entrada) y, en
+// su defecto, el iniciador. Rescata fetch()/XHR de imagenes, new Image() y
+// fondos CSS con URLs firmadas sin sufijo, sin abrir ni una peticion.
+function rtKindForEntry(e) {
+  const url = e.name || "";
+  if (!/^https?:/i.test(url)) return null;
+  // El favicon es cromo del navegador, no una imagen de la pagina.
+  if (/(?:^|\/)favicon\.ico(?:[?#]|$)/i.test(url)) return null;
+  let kind = classify(url);
+  if (!kind && e.contentType) {
+    const ct = String(e.contentType).toLowerCase();
+    if (ct.startsWith("image/")) kind = "image";
+    else if (ct.startsWith("video/") || ct.includes("mpegurl") || ct.includes("dash+xml")) kind = "video";
+    else if (ct.startsWith("audio/")) kind = "audio";
+  }
+  if (!kind && e.initiatorType === "img") kind = "image";
+  return kind ? { url, kind } : null;
+}
+
 function scanResourceTiming() {
   let entries = [];
   try {
@@ -803,12 +830,36 @@ function scanResourceTiming() {
     return;
   }
   for (const e of entries) {
-    const url = e.name || "";
-    if (!/^https?:/i.test(url)) continue;
-    // Sin extension manda el iniciador: un <img> o un new Image() con URL
-    // firmada sin sufijo es una imagen aunque classify() no la reconozca.
-    const kind = classify(url) || (e.initiatorType === "img" ? "image" : null);
-    if (kind) add(url, kind, { source: "resource" });
+    const r = rtKindForEntry(e);
+    if (r) add(r.url, r.kind, { source: "resource" });
+  }
+}
+
+// Observador permanente: el escaneo RT en fullScan corre en document_idle,
+// ANTES de que aterricen fetches iniciados en el parseo, y su respuesta no
+// muta el DOM (nada re-dispara). El observer clasifica cada recurso nuevo
+// al llegar (mismo criterio, coste por entrada despreciable, dedupe en add).
+let rtObserverStarted = false;
+function startRtObserver() {
+  if (rtObserverStarted || contextDead) return;
+  try {
+    if (typeof globalThis.PerformanceObserver === "undefined") return;
+    const obs = new globalThis.PerformanceObserver((list) => {
+      if (contextDead) return;
+      let added = false;
+      for (const e of list.getEntries()) {
+        const r = rtKindForEntry(e);
+        if (r) {
+          add(r.url, r.kind, { source: "resource" });
+          added = true;
+        }
+      }
+      if (added) notify();
+    });
+    obs.observe({ entryTypes: ["resource"], buffered: false });
+    rtObserverStarted = true;
+  } catch {
+    /* sin PerformanceObserver: queda el escaneo por fases */
   }
 }
 
@@ -889,6 +940,7 @@ function scanDocumentTextUrls() {
   let m;
   let hits = 0;
   while ((m = re.exec(html))) {
+    if (/(?:^|\/)favicon\.ico(?:[?#]|$)/i.test(m[0])) continue;
     const kind = classify(m[0]);
     if (kind) {
       add(m[0], kind, { source: "html" });
@@ -901,6 +953,7 @@ function scanDocumentTextUrls() {
   const reRel = /["']((?:\/|\.\/|\.\.\/)[^"'\s<>]+\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico|tiff?|heic|jxl)(?:\?[^\s"']*)?)["']/gi;
   reRel.lastIndex = 0;
   while ((m = reRel.exec(html)) && hits < 4000) {
+    if (/(?:^|\/)favicon\.ico(?:[?#]|$)/i.test(m[1])) continue;
     add(m[1], "image", { source: "html", baseUrl: document.baseURI });
     hits++;
   }
@@ -1210,6 +1263,7 @@ function fullScan() {
   // reglas CSS completas y barrido textual del HTML. Baratos y deduplicados
   // por el store; el textual va limitado a una pasada cada 5s.
   scanResourceTiming();
+  startRtObserver();
   scanStylesheetUrls();
   scanDocumentTextUrls();
   scanDone += 1;
