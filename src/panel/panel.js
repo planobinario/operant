@@ -1783,37 +1783,57 @@ function hoverAcquire(item) {
     const oldestKey = hoverCache.keys().next().value;
     const oldest = hoverCache.get(oldestKey);
     hoverCache.delete(oldestKey);
-    try {
-      if (oldest.v.readyState >= 2 && oldest.v.videoWidth && !oldest.item.thumb) {
-        const c = document.createElement("canvas");
-        c.width = oldest.v.videoWidth;
-        c.height = oldest.v.videoHeight;
-        c.getContext("2d").drawImage(oldest.v, 0, 0);
-        if (!canvasIsBlank(c)) {
-          oldest.item.thumb = c.toDataURL("image/jpeg", 0.72);
-          oldest.item.w = oldest.v.videoWidth;
-          oldest.item.h = oldest.v.videoHeight;
-          const card = state.cardEls.get(oldest.item.url);
-          const stageEl = card?.querySelector(".lc-stage, .card-thumb");
-          if (stageEl) paintPoster(stageEl, oldest.item);
-        }
-      }
-    } catch { /* frame no extraíble: sin poster */ }
+    freezeVideoToPoster(oldest.item, oldest.v, null);
     try { oldest.engine?.destroy?.(); } catch { /* ya destruido */ }
     try { oldest.v.remove(); } catch { /* idem */ }
   }
   return entry;
 }
 
+// Congela el frame actual del player de hover como poster permanente del
+// item (si hay frame real no-blanco). Devuelve true si congeló. Lo usan la
+// expulsión LRU y —sobre todo— la salida del hover: sin esto, al quitar el
+// ratón el vídeo en pausa tapaba la card (negro) y la imagen "desaparecía".
+function freezeVideoToPoster(item, v, stageElHint) {
+  try {
+    if (!item || item.thumb || !v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return false;
+    const c = document.createElement("canvas");
+    c.width = v.videoWidth;
+    c.height = v.videoHeight;
+    c.getContext("2d").drawImage(v, 0, 0);
+    if (canvasIsBlank(c)) return false;
+    item.thumb = c.toDataURL("image/jpeg", 0.72);
+    item.w = v.videoWidth;
+    item.h = v.videoHeight;
+    const stageEl = stageElHint || state.cardEls.get(item.url)?.querySelector(".lc-stage, .card-thumb");
+    if (stageEl) paintPoster(stageEl, item);
+    const dim = state.cardEls.get(item.url)?.querySelector(".lc-badge.dim");
+    if (dim) {
+      dim.hidden = false;
+      dim.textContent = `${item.w}×${item.h}`;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function setupVideoHover(card, thumb, item) {
   let current = null; // { v, engine } activo bajo ESTE hover
   const stop = () => {
     if (!current) return;
-    // EL REPRODUCTOR SE QUEDA montado en la card, EN PAUSA: la preview ES el
-    // reproductor. El frame congelado solo actúa como poster cuando la caché
-    // LRU expulsa este player (ver hoverAcquire).
-    current.v.pause();
+    const v = current.v;
     current = null;
+    // Congelar el frame como poster ANTES de pausar (esto es lo que el
+    // diseño siempre prometió y stop() nunca hizo): sin frame utilizable y
+    // con poster ya existente, el player en pausa solo taparía la imagen
+    // con negro — se desmonta y el poster queda visible. Sin poster ni
+    // frame, el player queda montado en pausa como hasta ahora.
+    const froze = freezeVideoToPoster(item, v, thumb);
+    try { v.pause(); } catch {}
+    if (froze || item.thumb) {
+      try { v.remove(); } catch {}
+    }
   };
   card.addEventListener(
     "mouseenter",
@@ -1862,8 +1882,16 @@ function setupVideoHover(card, thumb, item) {
 // concurrencia acotada (3) y REINTENTOS reales (los intentos saltados por un
 // re-render no se consumen). Además, el propio hover congela su frame al
 // salir como poster — la preview existe SIEMPRE, hover o no.
-const hlsThumbState = { queue: [], active: 0, max: 3, attempts: new Map() };
-const HLS_THUMB_MAX_ATTEMPTS = 2;
+const hlsThumbState = { queue: [], active: 0, max: 6, attempts: new Map() };
+const HLS_THUMB_MAX_ATTEMPTS = 4;
+// Con el panel oculto (pestaña/panel en segundo plano), los decoders rinden
+// peor y quemar intentos ahí dejaba cards sin póster para siempre: se difiere
+// la cola a cuando el documento vuelve a ser visible (sin consumir intento).
+try {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "hidden") pumpHlsThumbs();
+  });
+} catch {}
 
 function enqueueHlsThumb(item, stage) {
   if (!stage || item.thumb) return;
@@ -1871,11 +1899,28 @@ function enqueueHlsThumb(item, stage) {
   if (attempts >= HLS_THUMB_MAX_ATTEMPTS) return;
   hlsThumbState.attempts.set(item.url, attempts + 1);
   hlsThumbState.queue.push({ item, stage });
-  pumpHlsThumbs();
+  schedulePumpHlsThumbs();
+}
+
+let thumbPumpScheduled = false;
+function schedulePumpHlsThumbs() {
+  if (thumbPumpScheduled) return;
+  thumbPumpScheduled = true;
+  const run = () => {
+    thumbPumpScheduled = false;
+    pumpHlsThumbs();
+  };
+  // El enqueue ocurre DURANTE el render, con la card aún detached (se monta
+  // al volver de renderCard): bombear en el mismo tick descartaba el trabajo
+  // por !isConnected en cada render — el póster automático nunca salía.
+  // Al siguiente frame la card ya está en el DOM.
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+  else setTimeout(run, 16);
 }
 
 function pumpHlsThumbs() {
   while (hlsThumbState.active < hlsThumbState.max && hlsThumbState.queue.length) {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") break;
     const job = hlsThumbState.queue.shift();
     if (!job.stage.isConnected) {
       // La card salió del DOM (re-render): NO consumir el intento — la próxima
@@ -1933,7 +1978,7 @@ function paintPoster(stageEl, item) {
 // primer trozo) y determinista. Devuelve { dataUrl, w, h } | null.
 async function captureHlsFrameViaSegments(item) {
   try {
-    const res = await fetch(item.url, { credentials: "omit", cache: "no-store" });
+    const res = await fetch(item.url, { credentials: "include", cache: "no-store" });
     if (!res.ok) return null;
     const text = await res.text();
     if (!text.includes("#EXTM3U")) return null;
@@ -1945,7 +1990,7 @@ async function captureHlsFrameViaSegments(item) {
       const vids = (m?.segments || []).filter((s) => !s.audioOnly && s.url);
       if (!vids.length) return null;
       const best = vids.reduce((a, b) => (Number(b.id) > Number(a.id) ? b : a));
-      const res2 = await fetch(best.url, { credentials: "omit", cache: "no-store" });
+      const res2 = await fetch(best.url, { credentials: "include", cache: "no-store" });
       if (!res2.ok) return null;
       playlistText = await res2.text();
       playlistUrl = best.url;
@@ -1971,23 +2016,30 @@ async function captureHlsFrameViaSegments(item) {
     if (!firstSeg) return null;
     const parts = [];
     if (initUrl) {
-      const ri = await fetch(initUrl, { credentials: "omit", cache: "no-store" });
+      const ri = await fetch(initUrl, { credentials: "include", cache: "no-store" });
       if (!ri.ok) return null;
       parts.push(new Uint8Array(await ri.arrayBuffer()));
     }
-    const rs = await fetch(firstSeg, { credentials: "omit", cache: "no-store" });
+    const rs = await fetch(firstSeg, { credentials: "include", cache: "no-store" });
     if (!rs.ok) return null;
     parts.push(new Uint8Array(await rs.arrayBuffer()));
-    const blob = new Blob(parts, { type: "video/mp4" });
+    const blob = new Blob(parts, { type: initUrl ? "video/mp4" : "video/mp2t" });
     const localUrl = URL.createObjectURL(blob);
+    const v = document.createElement("video");
     try {
-      const v = document.createElement("video");
       v.muted = true;
       v.playsInline = true;
+      // En DOM (oculto) y con play(): un <video> detached puede no llegar a
+      // loadeddata en algunos caminos de Chrome; montado y reproduciendo
+      // (muteado) el primer frame llega siempre.
+      v.style.cssText = "position:absolute;width:1px;height:1px;opacity:0;pointer-events:none";
+      document.documentElement.appendChild(v);
       v.src = localUrl;
-      const dataUrl = await frameFromVideoElement(v, 8000);
+      try { v.play().catch(() => {}); } catch {}
+      const dataUrl = await frameFromVideoElement(v, 4000);
       return dataUrl ? { dataUrl, w: v.videoWidth, h: v.videoHeight } : null;
     } finally {
+      try { v.remove(); } catch {}
       setTimeout(() => URL.revokeObjectURL(localUrl), 10000);
     }
   } catch {
@@ -1995,13 +2047,9 @@ async function captureHlsFrameViaSegments(item) {
   }
 }
 
-function captureHlsFrame(item) {
-  // 1) Vía segmentos (init + primer fragmento, sin hls.js headless).
-  return captureHlsFrameViaSegments(item).then((viaSeg) => {
-    if (viaSeg) return viaSeg;
-    console.warn("[operant] poster m3u8 vía segmentos falló; reintento con engine:", item.url.slice(0, 120));
-    // 2) Respaldo: engine headless (hls.js/dash.js) con vídeo oculto en DOM.
-    return new Promise((resolve) => {
+function captureHlsFrameViaEngine(item) {
+  let finishImpl = null;
+  const promise = new Promise((resolve) => {
       const v = document.createElement("video");
       v.muted = true;
       v.playsInline = true;
@@ -2017,7 +2065,8 @@ function captureHlsFrame(item) {
         try { v.remove(); } catch { /* cleanup defensivo */ }
         resolve(r);
       };
-      const t = setTimeout(() => finish(null), 12000);
+      finishImpl = finish;
+      const t = setTimeout(() => finish(null), 8000);
       try {
         if (/\.m3u8($|[?#])/i.test(item.url) && window.Hls && Hls.isSupported()) {
           engine = new Hls({ autoStartLoad: true, maxBufferLength: 2 });
@@ -2026,6 +2075,9 @@ function captureHlsFrame(item) {
           });
           engine.loadSource(item.url);
           engine.attachMedia(v);
+          // Play muteado: fuerza la presentación del primer frame (sin él,
+          // el frame puede quedarse en "loadeddata pero no dibujable").
+          try { v.play().catch(() => {}); } catch {}
         } else if (/\.mpd($|[?#])/i.test(item.url) && window.dashjs && dashjs.MediaPlayer) {
           const d = dashjs.MediaPlayer().create();
           d.on(dashjs.MediaPlayer.events.ERROR, () => finish(null));
@@ -2053,6 +2105,34 @@ function captureHlsFrame(item) {
         finish(null);
       }
     });
+  return { promise, cancel: () => { try { finishImpl?.(null); } catch {} } };
+}
+
+// Carrera entre vías: la de segmentos es rápida cuando funciona; el engine
+// (hls.js) cubre lo demás (AES, TS sin init decodificable...). Antes iban en
+// serie con timeouts de 8s+12s: un póster podía tardar ~20s por intento (o
+// no salir nunca si ambos fallaban lento). Ahora gana la primera que acierte
+// y la otra se cancela.
+function captureHlsFrame(item) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let failures = 0;
+    const engineRun = captureHlsFrameViaEngine(item);
+    const finishWith = (frame) => {
+      if (settled) return;
+      if (frame) {
+        settled = true;
+        try { engineRun.cancel(); } catch {}
+        resolve(frame);
+        return;
+      }
+      if (++failures >= 2) {
+        settled = true;
+        resolve(null);
+      }
+    };
+    captureHlsFrameViaSegments(item).then(finishWith, () => finishWith(null));
+    engineRun.promise.then(finishWith, () => finishWith(null));
   });
 }
 
@@ -2245,6 +2325,28 @@ function frameFromVideoElement(v, timeoutMs = 6000) {
     };
     const t = setTimeout(() => finish(null), timeoutMs);
     const capture = () => {
+      // Esperar a que el frame este PRESENTADO antes de dibujar: en
+      // loadeddata el frame puede aun no ser dibujable (canvas negro ->
+      // check anti-blanco aborta -> poster imposible, medido en Chrome).
+      // requestVideoFrameCallback dispara justo tras presentar el frame;
+      // con fallback temporizado por si nunca llega (video pausado).
+      if (typeof v.requestVideoFrameCallback === "function" && !v._rvfcWaited) {
+        v._rvfcWaited = true;
+        let proceeded = false;
+        const proceed = () => {
+          if (proceeded) return;
+          proceeded = true;
+          capture();
+        };
+        try {
+          v.requestVideoFrameCallback(() => proceed());
+        } catch {
+          proceed();
+          return;
+        }
+        setTimeout(proceed, 1200);
+        return;
+      }
       try {
         const w = v.videoWidth;
         const h = v.videoHeight;
