@@ -2218,11 +2218,11 @@ function paintPoster(stageEl, item) {
 // Sin esto, un stream fMP4 de un único fichero con rangos descargaba el
 // fichero ENTERO dos veces por póster (init + segmento = mismo fichero):
 // 3.4MB x item en vez de ~366KB, y con 60 items la cola se ahogaba.
-async function fetchBytesOp(url, range, timeoutMs) {
+async function fetchBytesDirect(url, range, timeoutMs, extraOpts) {
   const ctl = new AbortController();
   const timer = setTimeout(() => { try { ctl.abort(); } catch {} }, timeoutMs || 6000);
   try {
-    const opts = { credentials: "include", cache: "no-store", signal: ctl.signal };
+    const opts = { credentials: "include", cache: "no-store", signal: ctl.signal, ...extraOpts };
     if (range) opts.headers = { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` };
     const res = await fetch(url, opts);
     if (!res.ok) return null;
@@ -2238,6 +2238,25 @@ async function fetchBytesOp(url, range, timeoutMs) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Escalera anti-403 de CDNs (medido): directo → sin referer (los CDN que
+// bloquean el Referer chrome-extension:// dan 403 con el, 206 sin el) →
+// SW con Referer de la pagina via DNR (los que EXIGEN referer del sitio).
+async function fetchBytesOp(url, range, timeoutMs) {
+  const d = await fetchBytesDirect(url, range, timeoutMs, {});
+  if (d) return d;
+  const n = await fetchBytesDirect(url, range, timeoutMs, { referrerPolicy: "no-referrer" });
+  if (n) return n;
+  const sw = await fetchRangeViaSw(url, range ? range.offset : 0, range ? range.offset + range.length - 1 : -1);
+  if (!sw) return null;
+  let buf = sw.bytes;
+  if (range && sw.status === 200) {
+    buf = buf.subarray(range.offset, range.offset + range.length);
+  } else if (range && buf.length > range.length) {
+    buf = buf.subarray(0, range.length);
+  }
+  return buf.length ? buf : null;
 }
 
 // Vía primaria del poster m3u8 SIN hls.js headless: init + PRIMER segmento
@@ -2704,13 +2723,14 @@ function frameFromVideoElement(v, timeoutMs = 6000) {
 // Lee un rango [start,end] con tope real de memoria: si el servidor ignora
 // Range (200 + cuerpo completo), se lee solo hasta `want` y se cancela el
 // resto — un MP4 de 2GB que ignora Range no se materializa entero.
-async function fetchRangeSlice(src, start, end) {
+async function fetchRangeSliceDirect(src, start, end, extraOpts) {
   try {
     const res = await fetch(src, {
       headers: { Range: `bytes=${start}-${end}` },
       credentials: "include",
       cache: "no-store",
       signal: AbortSignal.timeout(10000),
+      ...extraOpts,
     });
     if (!res.ok && res.status !== 206) return null;
     let total = null;
@@ -2741,10 +2761,48 @@ async function fetchRangeSlice(src, start, end) {
       bytes = new Uint8Array(await res.arrayBuffer());
       if (res.status === 200 && bytes.length > want) bytes = bytes.subarray(start, end + 1);
     }
-    return bytes.length ? { bytes, total } : null;
+    return bytes.length ? { bytes, total, status: res.status } : null;
   } catch {
     return null;
   }
+}
+
+function dataUrlToBytes(dataUrl) {
+  const comma = String(dataUrl).indexOf(",");
+  if (comma < 0) return null;
+  try {
+    const bin = atob(dataUrl.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+// Rango vía SW: fetch con Referer de la pagina (regla DNR exacta por URL) —
+// solo alcanzable desde el SW, donde la regla puede instalarse. Ultimo
+// peldaño de la escalera anti-403 (CDN que exigen referer del sitio).
+async function fetchRangeViaSw(src, start, end) {
+  try {
+    const r = await chrome.runtime.sendMessage({
+      type: "fetch-range-data", url: src, pageUrl: state.pageUrl || "", start, end,
+    });
+    if (!r?.ok || !r.dataUrl) return null;
+    const bytes = dataUrlToBytes(r.dataUrl);
+    return bytes && bytes.length ? { bytes, total: r.total ?? null, status: r.status ?? 200 } : null;
+  } catch {
+    return null;
+  }
+}
+
+// Escalera completa: directo → sin referer → SW con referer de pagina.
+async function fetchRangeSlice(src, start, end) {
+  const d = await fetchRangeSliceDirect(src, start, end, {});
+  if (d) return d;
+  const n = await fetchRangeSliceDirect(src, start, end, { referrerPolicy: "no-referrer" });
+  if (n) return n;
+  return await fetchRangeViaSw(src, start, end);
 }
 
 function mimeForVideoUrl(src) {
@@ -4052,6 +4110,7 @@ function runDashFast(item, manifestUrl) {
     const job = {
       id: dlNextId++,
       url: manifestUrl,
+      pageUrl: state.pageUrl || "", // capturada AL CREAR: si el usuario cambia de pestaña en cola, el runner no debe tomar el referer de otra pagina
       name: downloadName(item, visibleIndexOf(item)).replace(/\.(m3u8|mpd)$/i, ""),
       status: "queued",
       received: 0,
@@ -4077,7 +4136,7 @@ function runDashFast(item, manifestUrl) {
 }
 
 async function dlRunDashJob(job) {
-  const pageUrl = state.pageUrl || "";
+  const pageUrl = job.pageUrl || state.pageUrl || "";
   const hostsTouched = job.hostsTouched || new Set();
   job.hostsTouched = hostsTouched;
   const dashSink = await dlMakeStreamingSink(job, "operant-dash");
@@ -4158,6 +4217,7 @@ function runHlsFast(item, playlistUrl) {
     const job = {
       id: dlNextId++,
       url: playlistUrl,
+      pageUrl: state.pageUrl || "", // capturada AL CREAR (ver runDashFast)
       name: downloadName(item, visibleIndexOf(item)).replace(/\.(m3u8|mpd)$/i, ""),
       status: "queued",
       received: 0,
@@ -4218,7 +4278,7 @@ async function dlMakeStreamingSink(job, dirName) {
 }
 
 async function dlRunHlsJob(job) {
-  const pageUrl = state.pageUrl || "";
+  const pageUrl = job.pageUrl || state.pageUrl || "";
   const hostsTouched = job.hostsTouched;
   // ¿El MP4 fMP4 concatenado lleva pista de audio? (scan de cajas en los
   // primeros 3MB: el init con moov/trak va al principio). Solo para AVISAR
