@@ -547,6 +547,8 @@ button {
   width: 260px;
   max-height: calc(100vh - 52px);
   overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
   padding: 10px;
   display: flex;
   flex-direction: column;
@@ -628,6 +630,10 @@ button {
   gap: 8px;
 }
 
+.pop-section.row > * {
+  min-width: 0;
+}
+
 .pop-label {
   font-size: var(--fs-xs);
   color: var(--muted-2);
@@ -647,6 +653,7 @@ button {
 }
 
 .pop-hint {
+  flex: 0 0 auto;
   font-size: var(--fs-xs);
   color: var(--muted);
   min-width: 28px;
@@ -656,6 +663,7 @@ button {
 
 .pop-section input[type="range"] {
   flex: 1;
+  min-width: 0;
   height: var(--ctl-h);
   min-height: var(--ctl-h);
   accent-color: var(--text);
@@ -702,7 +710,12 @@ button {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 6px;
-  padding-top: 4px;
+  width: 100%;
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+  padding: 6px 0 2px;
+  border-top: 1px solid var(--border);
 }
 
 .pop-actions .chip-btn {
@@ -791,6 +804,13 @@ input[type="number"]:focus-visible,
 .proc input[type="search"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+#fsDirName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pop-note {
