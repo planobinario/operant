@@ -2030,7 +2030,12 @@ function setupVideoHover(card, thumb, item) {
       // el placeholder hasta ese instante. El placeholder ya no se borra al
       // entrar: solo al revelar.
       v.controls = true; // la barra de controles solo existe durante el hover
-      v.style.opacity = "0";
+      // Re-hover "caliente" (el player persiste montado en pausa con su
+      // fotograma presentado): NO apagar a opacity 0 — eso enseñaba el
+      // poster durante el fundido (lapso de preview al re-entrar). Solo el
+      // primer load, sin ningun frame, entra transparente.
+      const warmFrame = !!(v._operantRevealed && v.readyState >= 2 && v.videoWidth);
+      v.style.opacity = warmFrame ? "1" : "0";
       thumb.appendChild(v);
       const tryPlay = () => {
         if (!v) return;
@@ -2053,6 +2058,7 @@ function setupVideoHover(card, thumb, item) {
       const reveal = () => {
         if (current?.v !== v) return;
         v.style.opacity = "1";
+        v._operantRevealed = true; // primer frame presentado: re-hovers calientes
         thumb.querySelector(".placeholder")?.remove();
       };
       const armReveal = () => {
@@ -2071,7 +2077,8 @@ function setupVideoHover(card, thumb, item) {
           setTimeout(go, fallbackMs);
         };
         if (v.readyState >= 2 && v.videoWidth) {
-          armFrameCb(350);
+          if (warmFrame) go(); // ya presentado: instantaneo, sin fundido
+          else armFrameCb(350);
         } else {
           v.addEventListener("loadeddata", () => armFrameCb(1200), { once: true });
           setTimeout(() => {
