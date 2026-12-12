@@ -466,8 +466,20 @@ function markPreviewError(url) {
   }, 1200);
 }
 
-// Nivel de calidad de preview para la ordenación:
-//   0 = OK · 1 = pequeña (solo en el orden "smart") · 2 = preview roto/no cargable.
+// Limpia la marca de roto (un preview posterior sí funcionó: thumb/poster
+// capturado). Sin esto, un fallo transitorio hundía el item para siempre.
+function clearPreviewError(url) {
+  if (!url) return;
+  badPreviews.delete(url);
+  const it = state.items.find((i) => i.url === url);
+  if (it) delete it._previewError;
+}
+
+// Nivel de calidad de preview para la ordenación (en TODOS los ordenes):
+//   0 = OK · 1 = pequeña (solo en el orden "smart") · 2 = preview roto, o
+//   video cuyo preview fallo DEFINITIVAMENTE (frame directo sin fotograma
+//   tras la escalera completa, o poster de stream con intentos agotados).
+// Lo aun sin intentar/cargando NO se hunde: solo lo definitivamente fallido.
 function previewTier(it, includeSmall = true) {
   if (badPreviews.has(it.url) || it._previewError) return 2;
   if (includeSmall && isSmallMedia(it)) return 1;
@@ -1482,6 +1494,7 @@ function renderCard(item, index) {
       img.alt = "";
       img.src = item.thumb;
       img.addEventListener("error", () => {
+        markPreviewError(item.url); // thumb roto: sin preview usable → al final
         if (img.parentNode) img.replaceWith(placeholderEl("▶", item.embed || "VIDEO"));
       });
       thumb.appendChild(img);
@@ -1490,9 +1503,15 @@ function renderCard(item, index) {
       const placeholder = placeholderEl("▶", item.ext || "VIDEO");
       thumb.appendChild(placeholder);
       videoFirstFrame(item.url).then((dataUrl) => {
-        if (!dataUrl || !placeholder.isConnected) return;
-        placeholder.replaceWith(Object.assign(document.createElement("img"), { src: dataUrl, alt: "", className: "vid-frame", loading: "lazy" }));
-      }).catch(() => {});
+        if (dataUrl) {
+          item.thumb = dataUrl; // re-renders usan la rama poster sin recapturar
+          clearPreviewError(item.url);
+          if (placeholder.isConnected) placeholder.replaceWith(Object.assign(document.createElement("img"), { src: dataUrl, alt: "", className: "vid-frame", loading: "lazy" }));
+          return;
+        }
+        // Sin fotograma tras la escalera completa: preview fallido → al final.
+        markPreviewError(item.url);
+      }).catch(() => markPreviewError(item.url));
     } else {
       thumb.appendChild(placeholderEl("▶", item.embed || item.ext || "VIDEO"));
       // Streams (m3u8/mpd): generar POSTER real decodificando el primer frame.
@@ -1736,6 +1755,7 @@ function renderListCard(item, index) {
       img.alt = "";
       img.src = item.thumb;
       img.addEventListener("error", () => {
+        markPreviewError(item.url); // thumb roto: sin preview usable → al final
         if (img.parentNode) img.replaceWith(placeholderEl("▶", item.embed || "VIDEO"));
       });
       stage.appendChild(img);
@@ -1745,9 +1765,15 @@ function renderListCard(item, index) {
       const placeholder = placeholderEl("▶", item.ext || "VIDEO");
       stage.appendChild(placeholder);
       videoFirstFrame(item.url).then((dataUrl) => {
-        if (!dataUrl || !placeholder.isConnected) return;
-        placeholder.replaceWith(Object.assign(document.createElement("img"), { src: dataUrl, alt: "", className: "vid-frame", loading: "lazy" }));
-      }).catch(() => {});
+        if (dataUrl) {
+          item.thumb = dataUrl; // re-renders usan la rama poster sin recapturar
+          clearPreviewError(item.url);
+          if (placeholder.isConnected) placeholder.replaceWith(Object.assign(document.createElement("img"), { src: dataUrl, alt: "", className: "vid-frame", loading: "lazy" }));
+          return;
+        }
+        // Sin fotograma tras la escalera completa: preview fallido → al final.
+        markPreviewError(item.url);
+      }).catch(() => markPreviewError(item.url));
     } else {
       stage.appendChild(placeholderEl("▶", item.embed || item.ext || "VIDEO"));
       // Streams (m3u8/mpd): generar POSTER real decodificando el primer frame.
@@ -1982,6 +2008,7 @@ function freezeVideoToPoster(item, v, stageElHint) {
     c.getContext("2d", { willReadFrequently: true }).drawImage(v, 0, 0);
     if (canvasIsBlank(c)) return false;
     item.thumb = c.toDataURL("image/jpeg", 0.72);
+    clearPreviewError(item.url); // hay frame real: fuera del fondo de la lista
     item.w = v.videoWidth;
     item.h = v.videoHeight;
     const stageEl = stageElHint || state.cardEls.get(item.url)?.querySelector(".lc-stage, .card-thumb");
@@ -2174,6 +2201,7 @@ function pumpHlsThumbs() {
       hlsThumbState.active--;
       if (frame && !job.item.thumb) {
         job.item.thumb = frame.dataUrl;
+        clearPreviewError(job.item.url);
         if (frame.w) job.item.w = frame.w;
         if (frame.h) job.item.h = frame.h;
         // Pintar el poster en la card si sigue conectada (render atómico:
@@ -2188,6 +2216,12 @@ function pumpHlsThumbs() {
             dim.textContent = `${frame.w}×${frame.h}`;
           }
         }
+      } else if (!frame && !job.item.thumb) {
+        // Sin poster y con el presupuesto de intentos agotado: fallo
+        // definitivo de preview → la card baja al final (tier 2). Si solo
+        // fue un intento mas, el siguiente render re-encola y reintenta.
+        const rec = hlsThumbState.attempts.get(job.item.url);
+        if (rec && rec.n >= HLS_THUMB_MAX_ATTEMPTS) markPreviewError(job.item.url);
       }
       pumpHlsThumbs();
     });
