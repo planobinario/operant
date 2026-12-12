@@ -377,14 +377,16 @@ const cases = [
   },
   {
     id: "07-shadow",
-    name: "Shadow DOM abierto SI, cerrado NO (limitacion documentada)",
+    name: "Shadow DOM abierto por DOM; cerrado solo via red si la imagen carga",
     kind: "local",
     url: "/shadow.html",
     check({ items }) {
       return [
         expect(hasUrl(items, "shadow1") && hasUrl(items, "shadow2"), "imagenes dentro de shadow root abierto"),
         expect(hasUrl(items, "sample.mp4"), "video dentro de shadow root abierto"),
-        expect(!hasUrl(items, "closed1"), "shadow root cerrado NO es inspeccionable (esperado)"),
+        // El DOM cerrado sigue sin ser inspeccionable, pero la peticion de
+        // red (type=image, URL sin extension) SI captura la imagen cargada.
+        expect(hasUrl(items, "closed1"), "shadow cerrado: imagen cargada detectada via red (type=image)"),
         expect(hasUrl(items, "shadowbg"), "background-image fuera del shadow"),
       ];
     },
