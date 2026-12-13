@@ -196,6 +196,9 @@ const NODE_GLOBALS = {
 const TEST_PAGE_GLOBALS = {
   window: "readonly",
   document: "readonly",
+  // Los callbacks de run-panel-audit corren en la página del panel (extensión),
+  // donde `chrome` existe: se sustituye tabCapture/permisos vía evaluateOnNewDocument.
+  chrome: "readonly",
   navigator: "readonly",
   location: "readonly",
   history: "readonly",

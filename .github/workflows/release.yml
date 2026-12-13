@@ -142,8 +142,8 @@ jobs:
           cp web-ext-artifacts/firefox/*.zip "dist-assets/operant-${VER}-firefox.zip"
           # Alias SIN version: la web enlaza releases/latest/download/operant-chromium.zip
           # (estable entre releases; el nombre versionado cambia cada version).
-          cp "operant-${VER}-chromium.zip" operant-chromium.zip
-          cp "operant-${VER}-firefox.zip" operant-firefox.zip
+          cp "dist-assets/operant-${VER}-chromium.zip" dist-assets/operant-chromium.zip
+          cp "dist-assets/operant-${VER}-firefox.zip" dist-assets/operant-firefox.zip
           cd dist-assets
           sha256sum operant-host.exe "operant-${VER}-chromium.zip" "operant-${VER}-firefox.zip" operant-chromium.zip operant-firefox.zip > SHA256SUMS
           cat SHA256SUMS

@@ -78,6 +78,11 @@ jobs:
       - name: Gate de sintaxis (acorn)
         run: npm run lint
 
+      - name: ESLint de correctitud (no-undef, claves duplicadas, …)
+        # lint:js estaba rojo en local y ningún job lo ejecutaba: un gate
+        # que no corre en CI es una promesa, no una verificación.
+        run: npm run lint:js
+
       - name: Tests unitarios
         # Incluye packaging.test.js, que si faltan los zips los CONSTRUYE
         # (npm run build + build:firefox): nada de saltarse la verificación.
