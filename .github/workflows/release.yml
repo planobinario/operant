@@ -166,7 +166,7 @@ jobs:
         # descargado con este commit y este workflow, no solo con un hash
         # pegado en el cuerpo del release. Requiere id-token/attestations
         # (declarados arriba a nivel de workflow).
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist-assets/operant-host.exe
