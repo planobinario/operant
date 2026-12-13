@@ -116,10 +116,16 @@ const hasBuilds = () => !!(chromiumZip() && firefoxZip());
 // lanza y toda la suite falla, que es el comportamiento honesto.
 function ensureBuilds() {
   if (hasBuilds()) return;
-  const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+  const isWin = process.platform === "win32";
+  const npmCmd = isWin ? "npm.cmd" : "npm";
+  // Node >=22.12 (mitigación CVE-2024-27980) rechaza lanzar un .cmd sin
+  // shell (spawnSync npm.cmd EINVAL) y cancelaba los 7 tests de paquetes
+  // solo en Windows. Con shell los argumentos literales de abajo no llevan
+  // entrada de usuario, así que no hay superficie de inyección.
+  const opts = { cwd: ROOT, stdio: "inherit", shell: isWin };
   console.log("[packaging] sin builds: ejecutando `npm run build && npm run build:firefox`…");
-  execFileSync(npmCmd, ["run", "build"], { cwd: ROOT, stdio: "inherit" });
-  execFileSync(npmCmd, ["run", "build:firefox"], { cwd: ROOT, stdio: "inherit" });
+  execFileSync(npmCmd, ["run", "build"], opts);
+  execFileSync(npmCmd, ["run", "build:firefox"], opts);
   assert.ok(hasBuilds(), "tras construir faltan los zips de Chromium/Firefox para la versión de package.json");
 }
 
