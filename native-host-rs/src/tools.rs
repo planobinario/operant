@@ -15,6 +15,7 @@ pub const YTDLP_DL_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const GYAN_FFMPEG_URL: &str =
     "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+#[cfg(not(windows))]
 pub const BTBN_DL_URL: &str = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/";
 pub const GH_UA: &str = "operant/0.5.2";
 
