@@ -38,10 +38,16 @@
 // --------
 // Ningún hijo puede vivir para siempre: todas las ejecuciones reciben un
 // deadline. El hilo principal hace polling con `try_wait()` cada ~50 ms (y tras
-// cada línea de stdout en el modo streaming); si vence el plazo, llama a
-// `child.kill()` y espera la salida. El timeout queda anotado en el tail de
-// stderr para que el mensaje de error lo diga. Con std solo se mata al hijo
-// directo (sin grupo de procesos ni Job Objects): es el suelo garantizado.
+// cada línea de stdout en el modo streaming); si vence el plazo, mata al
+// ÁRBOL (grupo de procesos en unix, taskkill /T en windows) y espera la
+// salida. El timeout queda anotado en el tail de stderr para que el mensaje
+// de error lo diga. Matar solo al hijo directo no basta: un nieto que hereda
+// los pipes (un `sleep` tras un `sh`, un ffmpeg hijo de yt-dlp) deja los
+// hilos lectores bloqueados en read() y el join posterior esperaba a que el
+// nieto terminara por su cuenta — el timeout no mandaba nada. Por eso el
+// hijo nace en su propio grupo y, aun así, el join tiene una gracia acotada:
+// si algo escapó del grupo aferrado a un pipe, esta función devuelve el
+// control igualmente en vez de colgar al host.
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -101,6 +107,59 @@ fn lock_tail(tail: &Arc<Mutex<StderrTail>>) -> std::sync::MutexGuard<'_, StderrT
     tail.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Gracia máxima para esperar a un hilo lector tras matar al árbol. Con el
+/// grupo muerto los pipes llegan a EOF al instante; la gracia solo cubre a
+/// un proceso escapado del grupo que aferre un pipe heredado.
+const JOIN_GRACE: Duration = Duration::from_secs(2);
+
+/// Hace join con plazo: si el hilo sigue vivo pasada la gracia se lo suelta
+/// (detach al soltar el handle) en vez de colgar a quien llamó. El hilo
+/// terminará por su cuenta cuando el pipe cierre de verdad.
+fn join_with_grace<T>(handle: std::thread::JoinHandle<T>, grace: Duration) -> Option<T> {
+    let started = Instant::now();
+    while !handle.is_finished() {
+        if started.elapsed() >= grace {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    handle.join().ok()
+}
+
+/// Pone al hijo en su propio grupo de procesos (unix) para que al vencer el
+/// deadline se pueda matar al árbol entero de una vez.
+fn put_in_own_group(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Mata al hijo y a cuanto haya colgado de él: grupo de procesos en unix
+/// (el hijo es líder porque arrancó con `process_group(0)`), árbol con
+/// taskkill /T en windows, y siempre el `kill()` directo como red.
+fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+}
+
 /// Un paso de polling: si el hijo terminó, su estado; si venció el deadline,
 /// lo mata y devuelve el estado resultante; si no, `None`.
 fn poll_once(
@@ -114,7 +173,7 @@ fn poll_once(
     if let Some(dl) = deadline {
         if Instant::now() >= dl {
             *timed_out = true;
-            let _ = child.kill();
+            kill_tree(child);
             return child.wait().map(Some);
         }
     }
@@ -180,6 +239,7 @@ where
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    put_in_own_group(cmd);
 
     let deadline = timeout.map(|t| Instant::now() + t);
     let mut child = cmd.spawn()?;
@@ -229,10 +289,10 @@ where
     };
 
     if let Some(handle) = stdout_thread {
-        let _ = handle.join();
+        let _ = join_with_grace(handle, JOIN_GRACE);
     }
     if let Some(handle) = stderr_thread {
-        let _ = handle.join();
+        let _ = join_with_grace(handle, JOIN_GRACE);
     }
 
     if timed_out {
@@ -256,6 +316,7 @@ pub fn run_capture_both_timeout(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    put_in_own_group(cmd);
 
     let deadline = timeout.map(|t| Instant::now() + t);
     let mut child = cmd.spawn()?;
@@ -274,11 +335,11 @@ pub fn run_capture_both_timeout(
     let status = reap_with_deadline(&mut child, deadline, &mut timed_out)?;
 
     let stdout_buf = match stdout_thread {
-        Some(handle) => handle.join().unwrap_or_default(),
+        Some(handle) => join_with_grace(handle, JOIN_GRACE).unwrap_or_default(),
         None => Vec::new(),
     };
     if let Some(handle) = stderr_thread {
-        let _ = handle.join();
+        let _ = join_with_grace(handle, JOIN_GRACE);
     }
 
     if timed_out {
@@ -482,6 +543,27 @@ mod tests {
         let (status, _stdout, stderr) =
             run_capture_both_timeout(&mut cmd, Some(Duration::from_millis(250))).expect("spawn");
         assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(!status.success());
+        assert!(stderr.contains("timeout"), "{}", stderr);
+    }
+
+    /// Regresión CI (30,01s): un nieto en segundo plano hereda stdout/stderr
+    /// y, aunque el shell muera al vencer el plazo, el pipe no llega a EOF
+    /// hasta que el nieto termina. El timeout debe matar al grupo entero y
+    /// volver mucho antes de que el nieto despierte, no esperar sus 30s.
+    #[cfg(not(windows))]
+    #[test]
+    fn timeout_mata_tambien_al_nieto_que_hereda_el_pipe() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("sleep 30 & wait");
+        let started = Instant::now();
+        let (status, _stdout, stderr) =
+            run_capture_both_timeout(&mut cmd, Some(Duration::from_millis(250))).expect("spawn");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "debe matar al nieto, no esperar a que termine: {:?}",
+            started.elapsed()
+        );
         assert!(!status.success());
         assert!(stderr.contains("timeout"), "{}", stderr);
     }

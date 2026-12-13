@@ -27,6 +27,11 @@ sha2 = "0.10"
 xz2 = "0.1"
 tar = "0.4"
 
+[target.'cfg(unix)'.dependencies]
+# killpg en los timeouts de proc.rs: matar al hijo sin su grupo deja
+# nietos vivos aferrados a los pipes y el join de los lectores cuelga.
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
 windows-sys = { version = "0.59", features = [
