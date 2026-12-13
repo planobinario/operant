@@ -688,9 +688,12 @@ const publicCases = [
         "--enable-unsafe-extension-debugging",
         "--autoplay-policy=no-user-gesture-required",
         "--mute-audio",
-        // El /dev/shm del runner de CI es minúsculo: sin esto Chrome se
-        // estrella al arrancar (segfault Code: null) de forma intermitente.
+        // Tres flags de CI, no de escritorio: /dev/shm minúsculo en el
+        // runner (Chrome se estrella al arrancar sin --disable-dev-shm-usage),
+        // sin sandbox de usuario disponible y sin GPU para el proceso GPU.
         "--disable-dev-shm-usage",
+        "--no-sandbox",
+        "--disable-gpu",
         "--no-first-run",
         "--no-default-browser-check",
       ],
