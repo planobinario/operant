@@ -3,7 +3,7 @@
 **Versión del producto:** 0.5.0
 **Última actualización:** 2026-10-05
 **Ámbito:** la extensión `Operant - Media Engine & Browser Agent` para Chrome
-(114+) y Firefox (121+), y el host nativo opcional `operant-host.exe`.
+(114+) y Firefox (128+), y el host nativo opcional `operant-host.exe`.
 
 Esta política describe lo que la extensión **hace** con los datos. Se ha escrito
 contra el código, no contra la intención: cada afirmación de aquí está
@@ -69,10 +69,14 @@ Los permisos se piden **por función**, no "porque sí".
 
 ### Sobre `activeTab`
 
-La versión 0.4.1 declaraba `activeTab` sin usarlo en ninguna parte del código.
-Se ha eliminado en 0.5.0, y `scripts/check-manifest.mjs` falla en CI si un
-permiso declarado vuelve a no usarse. No puedes concedernos un permiso que no
-usamos.
+La versión 0.4.1 declaraba `activeTab` como permiso obligatorio y sin usarlo
+en ninguna parte del código; se retiró en solitario. En 0.5.0 volvió
+**solo** como opcional, emparejado con `tabCapture`: Chrome lo exige para
+invocar la captura de la pestaña activa, y solo se pide al pulsar el botón
+de grabación. Declararlo como obligatorio, o sin ese emparejamiento, hace
+fallar `scripts/check-manifest.mjs` y los tests de esta política
+(`tests/unit/privacy-claims.test.js`). No puedes concedernos un permiso que
+no usamos.
 
 ### Sobre las cookies, en concreto
 
