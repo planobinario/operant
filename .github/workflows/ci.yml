@@ -203,7 +203,7 @@ jobs:
         # El build sale de tests/chrome-version.txt (el resolver de los
         # harnesses descarga ESE, no un @stable flotante) y la caché se invalida
         # cuando cambia el pin.
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: tests/.chrome
           key: chrome-for-testing-${{ hashFiles('tests/chrome-version.txt') }}
