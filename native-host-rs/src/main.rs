@@ -75,7 +75,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("Operant Native Messaging Host v0.5.0 (Rust)");
+        println!("Operant Native Messaging Host v0.5.1 (Rust)");
         println!();
         println!("Uso:");
         println!("  operant-host [opciones]");

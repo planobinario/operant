@@ -5,6 +5,28 @@ fechas son las de git; el detalle fino vive en el historial de commits.
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-13
+
+### Añadido
+
+- **Alias estables de descarga**: cada release publica además
+  `operant-chromium.zip` y `operant-firefox.zip` (mismos bytes que los
+  ficheros versionados, incluidos en `SHA256SUMS` y en la atestación SLSA),
+  para que los enlaces `releases/latest/download/...` de la web no cambien
+  entre versiones.
+- **SW sin tope de 128 MB**: la ruta rápida escribe los segmentos a un sink
+  OPFS con escritura duradera por chunk y entrega el fichero desde el
+  offscreen; la ruta en memoria queda como fallback acotado. Reglas DNR con
+  lock por clave y refcount, y watchdog de descargas ante estancamiento.
+- **Motores con abort real**: cada intento usa su `AbortController`
+  vinculado al signal del llamador y el cuerpo se lee con timeout de
+  estancamiento por chunk (HLS y DASH); el refresco de manifiesto tras un
+  401/403 ya no duplica init segments ni desplaza los cursores BYTERANGE.
+- **Parciales recuperables de verdad**: cerrar el panel a mitad de una
+  grabación live conserva la referencia al temporal; «Guardar parcial»
+  entrega un fichero `.parcial` honesto y los jobs reanudados ya no
+  desaparecen por el timer de limpieza.
+
 ### Corregido / infraestructura
 
 - CI con dientes: matriz ubuntu(20/22) + windows(22) con `cargo fmt --check`
