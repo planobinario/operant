@@ -3811,14 +3811,28 @@ btnExport.addEventListener("click", async () => {
 function monitorDownload(id) {
   return new Promise((resolve) => {
     let settled = false;
+    // Watchdog de estancamiento (espejo del SW): sin progreso en 10 min la
+    // descarga se declara fallida en vez de colgar el job para siempre.
+    let lastProgressAt = Date.now();
+    let lastBytes = -1;
+    const watchdog = setInterval(() => {
+      if (Date.now() - lastProgressAt > 10 * 60 * 1000) {
+        finish({ ok: false, error: "descarga estancada (sin progreso en 10 min)" });
+      }
+    }, 60000);
     const finish = (r) => {
       if (settled) return;
       settled = true;
+      clearInterval(watchdog);
       try { chrome.downloads.onChanged.removeListener(listener); } catch { /* ya removido */ }
       resolve(r);
     };
     const listener = async (delta) => {
       if (delta.id !== id || !delta.state) return;
+      if (typeof delta.bytesReceived === "number" && delta.bytesReceived !== lastBytes) {
+        lastBytes = delta.bytesReceived;
+        lastProgressAt = Date.now();
+      }
       if (delta.state.current === "complete") {
         const r = await chrome.downloads.search({ id }).catch(() => null);
         const d = r && r[0];
@@ -3835,6 +3849,7 @@ function monitorDownload(id) {
       const r = await chrome.downloads.search({ id }).catch(() => null);
       const d = r && r[0];
       if (!d) return finish({ ok: false, error: t("err_download_not_started") });
+      if (typeof d.bytesReceived === "number") lastBytes = d.bytesReceived;
       if (d.state === "complete") finish({ ok: true, bytes: d.fileSize || 0, filename: d.filename || null });
       else if (d.state === "interrupted") finish({ ok: false, error: `descarga interrumpida (${d.error || "desconocido"})` });
     })();
@@ -4174,6 +4189,8 @@ async function dlRunDashJob(job) {
   const hostsTouched = job.hostsTouched || new Set();
   job.hostsTouched = hostsTouched;
   const dashSink = await dlMakeStreamingSink(job, "operant-dash");
+  job._sinkTmp = dashSink ? { dir: "operant-dash", name: dashSink.tmpName } : null;
+  if (job._sinkTmp) dlBroadcast(); // persistir la referencia cuanto antes
   try {
     const result = await OperantDash.downloadDash({
       url: job.url,
@@ -4207,6 +4224,7 @@ async function dlRunDashJob(job) {
     let deliverBlob = result.blob;
     if (result.streamed && dashSink) deliverBlob = await dashSink.finishFile();
     await dlDeliver(deliverBlob, { ...job, name });
+    job._sinkTmp = null;
     await dashSink?.cleanup();
     job.status = "done";
     dlReportIndicator(job, "done");
@@ -4218,7 +4236,8 @@ async function dlRunDashJob(job) {
     job._resolve?.({ ok: true });
     job._resolve = null;
   } catch (e) {
-    await dashSink?.cleanup();
+    // El temporal se conserva (error o pausa): "Guardar parcial" puede
+    // entregar lo ya bajado; Quitar/Reanudar lo limpia (ver handlers).
     if (job.paused) {
       job.status = "paused";
       dlBroadcast();
@@ -4239,7 +4258,11 @@ async function dlRunDashJob(job) {
   }
   job.hostsTouched = new Set();
   setTimeout(() => {
-    if (dlJobs.has(job.id)) {
+    const cur = dlJobs.get(job.id);
+    // Solo retirar si sigue terminal y sin temporal recuperable: reanudar
+    // reutiliza el id en curso, y un parcial retenido debe sobrevivir en el
+    // registro el tiempo que haga falta para poder guardarlo.
+    if (cur && (cur.status === "done" || cur.status === "error") && !cur._sinkTmp && !cur._restoredSink) {
       dlJobs.delete(job.id);
       dlBroadcast();
     }
@@ -4280,7 +4303,6 @@ function runHlsFast(item, playlistUrl) {
 // los segmentos en orden según llegan. finishFile() cierra y devuelve el
 // File para entregar; cleanup() aborta y borra el temporal (éxito o error).
 async function dlMakeStreamingSink(job, dirName) {
-  let writable = null;
   let handle = null;
   let tmpName = null;
   let dir = null;
@@ -4290,20 +4312,43 @@ async function dlMakeStreamingSink(job, dirName) {
     dir = await root.getDirectoryHandle(dirName, { create: true });
     tmpName = `job-${job.id}-${Date.now()}.tmp`;
     handle = await dir.getFileHandle(tmpName, { create: true });
-    writable = await handle.createWritable();
   } catch {
     return null;
   }
+  // Escritura DURADERA por segmento: un writable abierto sin close() no
+  // commitea (Chrome bufferea; si el panel muere, lo escrito se pierde y el
+  // temporal queda a 0 — medido). Reabrir por chunk con keepExistingData +
+  // seek(offset) + write + close deja cada segmento en disco al instante,
+  // recuperable aunque el panel se cierre a mitad de grabacion. El motor
+  // escribe en orden (flushChain), nunca en paralelo sobre el sink.
+  let offset = 0;
+  let chain = Promise.resolve();
   return {
-    sink: { write: async (part) => { await writable.write(part); } },
+    tmpName,
+    dirName,
+    sink: {
+      write: (part) => {
+        chain = chain.then(async () => {
+          const w = await handle.createWritable({ keepExistingData: true });
+          try {
+            await w.seek(offset);
+            await w.write(part);
+            await w.close();
+          } catch (e) {
+            try { await w.abort(); } catch { /* ya cerrado */ }
+            throw e;
+          }
+          offset += part.byteLength ?? part.size ?? 0;
+        });
+        return chain;
+      },
+    },
     async finishFile() {
-      await writable.close();
-      writable = null;
+      await chain;
       return await handle.getFile();
     },
     async cleanup() {
-      try { if (writable) await writable.abort(); } catch {}
-      writable = null;
+      try { await chain; } catch { /* escritura en curso fallida: se borra igual */ }
       if (dir && tmpName) {
         try { await dir.removeEntry(tmpName); } catch {}
       }
@@ -4328,8 +4373,16 @@ async function dlRunHlsJob(job) {
   // Destino OPFS en streaming: el motor escribe los segmentos en orden a un
   // fichero temporal según llegan (RAM acotada por la ventana de
   // concurrencia, no por el tamaño). Sin OPFS, Blob en memoria como siempre.
+  if (job._sinkTmp) {
+    await dlRemoveOpfsTmp(job._sinkTmp);
+    job._sinkTmp = null;
+  }
   const hlsSink = await dlMakeStreamingSink(job, "operant-hls");
   const streamSink = hlsSink?.sink || null;
+  // Referencia al temporal OPFS: si el panel muere grabando (live), el
+  // registro permite recuperar y entregar lo ya capturado al reabrir.
+  job._sinkTmp = hlsSink ? { dir: "operant-hls", name: hlsSink.tmpName } : null;
+  if (job._sinkTmp) dlBroadcast(); // persistir la referencia cuanto antes
   const cleanupHlsTmp = async () => { if (hlsSink) await hlsSink.cleanup(); };
   try {
     const result = await HLSFast.downloadHls({
@@ -4373,6 +4426,7 @@ async function dlRunHlsJob(job) {
     let deliverBlob = result.blob;
     if (result.streamed && hlsSink) deliverBlob = await hlsSink.finishFile();
     await dlDeliver(deliverBlob, { ...job, name });
+    job._sinkTmp = null;
     await cleanupHlsTmp();
     job.status = "done";
     dlReportIndicator(job, "done");
@@ -4388,7 +4442,12 @@ async function dlRunHlsJob(job) {
     job._resolve?.({ ok: true });
     job._resolve = null;
   } catch (e) {
-    await cleanupHlsTmp();
+    // En live NO se borra el temporal: lo grabado hasta el fallo/paro queda
+    // recuperable ("Guardar parcial") aunque el motor haya muerto.
+    if (!job.live) {
+      await cleanupHlsTmp();
+      job._sinkTmp = null;
+    }
     if (job.paused && !job.live) {
       // Sin limpiar las reglas DNR por host: la reanudación las reutiliza.
       job.status = "paused";
@@ -4419,7 +4478,11 @@ async function dlRunHlsJob(job) {
   }
   job.hostsTouched = new Set();
   setTimeout(() => {
-    if (dlJobs.has(job.id)) {
+    const cur = dlJobs.get(job.id);
+    // Solo retirar si sigue terminal y sin temporal recuperable: reanudar
+    // reutiliza el id en curso, y un parcial retenido debe sobrevivir en el
+    // registro el tiempo que haga falta para poder guardarlo.
+    if (cur && (cur.status === "done" || cur.status === "error") && !cur._sinkTmp && !cur._restoredSink) {
       dlJobs.delete(job.id);
       dlBroadcast();
     }
@@ -4614,6 +4677,16 @@ function dlPause(job) {
 function dlResume(job) {
   if (job.status !== "paused" && job.status !== "error") return;
   job.paused = false;
+  // Reanudar una grabacion restaurada empieza de cero: su temporal parcial
+  // ya no hace falta (o se entrega con "Guardar parcial" antes de reanudar).
+  if (job._restoredSink) {
+    dlRemoveOpfsTmp(job._restoredSink).catch(() => {});
+    job._restoredSink = null;
+  }
+  if (job._sinkTmp) {
+    dlRemoveOpfsTmp(job._sinkTmp).catch(() => {});
+    job._sinkTmp = null;
+  }
   job.failed = false;
   job.error = null;
   job.ac = new AbortController();
@@ -4655,6 +4728,55 @@ async function dlSavePartial(job) {
   const partialName = `${m[1]}.parcial${m[2] || ""}`;
   const blob = new Blob(parts, { type: "application/octet-stream" });
   await dlDeliver(blob, { ...job, name: partialName });
+}
+
+// Borra un temporal OPFS de sink (fire-and-forget seguro).
+async function dlRemoveOpfsTmp(tmp) {
+  if (!tmp?.dir || !tmp?.name) return;
+  try {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle(tmp.dir, { create: false });
+    await dir.removeEntry(tmp.name);
+  } catch { /* ya borrado o sin OPFS */ }
+}
+
+// Entrega lo grabado hasta la muerte del panel (job live restaurado): abre
+// el temporal OPFS superviviente, lo entrega con nombre y extensión según
+// magic bytes (ftyp → mp4, si no → ts) y lo borra.
+async function dlDeliverRestoredSink(job) {
+  // El dialogo renderiza summaries (dlSummary): el temporal viene como
+  // sinkTmp; el job vivo lo lleva como _restoredSink (restaurado) o _sinkTmp
+  // (sesion actual, p. ej. live parado con error). Se aceptan los tres.
+  const tmp = job._restoredSink || job._sinkTmp || job.sinkTmp;
+  if (!tmp || job._deliveringPartial) return;
+  job._deliveringPartial = true;
+  const liveJob = dlJobs.get(job.id) || job;
+  try {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle(tmp.dir, { create: false });
+    const fh = await dir.getFileHandle(tmp.name);
+    const file = await fh.getFile();
+    if (!file.size) throw new Error("grabación vacía");
+    const head = new Uint8Array(await file.slice(0, 64 * 1024).arrayBuffer());
+    const isMp4 = head.length >= 8 && String.fromCharCode(head[4], head[5], head[6], head[7]) === "ftyp";
+    // Nombre honesto: es un parcial (grabacion interrumpida), no un completo.
+    const name = `${(job.name || "grabacion").replace(/\.\w+$/, "")}.parcial${isMp4 ? ".mp4" : ".ts"}`;
+    await dlDeliver(file, { ...job, name });
+    statusText.textContent = t("st_completed", { name });
+    job._restoredSink = null;
+    job._sinkTmp = null;
+    liveJob._restoredSink = null;
+    liveJob._sinkTmp = null;
+    liveJob.status = "done";
+    liveJob.error = null;
+    await dlRemoveOpfsTmp(tmp);
+    dlBroadcast();
+  } catch (e) {
+    statusText.textContent = `${t("st_failed", { name: job.name })}: ${String(e?.message || e)}`;
+  } finally {
+    job._deliveringPartial = false;
+    liveJob._deliveringPartial = false;
+  }
 }
 
 // Limpia la regla DNR efímera del job (si se creó) al terminar.
@@ -4705,7 +4827,11 @@ async function restoreDlJobs() {
           : s.error || null,
         dnrUrl: null,
         indicator: null,
-        kind: s.kind === "hls" ? "hls" : "chunk",
+        kind: s.kind === "hls" ? "hls" : s.kind === "dash" ? "dash" : "chunk",
+        pageUrl: s.pageUrl || "",
+        live: !!s.live,
+        startedAt: s.startedAt || 0,
+        segmentsLive: s.segmentsLive || 0,
         ac: new AbortController(),
         paused: s.status === "paused",
         failed: wasActive,
@@ -4719,6 +4845,8 @@ async function restoreDlJobs() {
         persistId: s.persistId || null,
         storedChunks: null,
         _restoredStored: null,
+        _sinkTmp: null,
+        _restoredSink: s.sinkTmp || null,
       };
       dlJobs.set(job.id, job);
       if (job.kind === "chunk" && job.persistId && navigator.storage?.getDirectory) {
@@ -4751,6 +4879,22 @@ async function restoreDlJobs() {
     } catch {
       /* sin OPFS */
     }
+    // Temporales de sink (operant-hls/operant-dash) huérfanos de jobs no restaurados:
+    // se conservan solo los referenciados por jobs restaurados/en curso.
+    try {
+      const keepTmp = new Set([...dlJobs.values()].flatMap((j) => [j._restoredSink?.name, j._sinkTmp?.name].filter(Boolean)));
+      const root2 = await navigator.storage.getDirectory();
+      for (const dirName of ["operant-hls", "operant-dash"]) {
+        const hdir = await root2.getDirectoryHandle(dirName, { create: false }).catch(() => null);
+        if (hdir) {
+          for await (const [name] of hdir.entries()) {
+            if (!keepTmp.has(name)) await hdir.removeEntry(name).catch(() => {});
+          }
+        }
+      }
+    } catch {
+      /* sin OPFS */
+    }
     if (restored) dlBroadcast();
   } catch {
     /* sin registro previo */
@@ -4771,6 +4915,8 @@ function dlSummary() {
     received: j.received, total: j.total, error: j.error || null,
     live: !!j.live, segmentsLive: j.segmentsLive || 0, startedAt: j.startedAt || 0,
     persistId: j.persistId || null,
+    pageUrl: j.pageUrl || null,
+    sinkTmp: j._sinkTmp || j._restoredSink || null,
     progress: j.total > 0 ? Math.min(100, Math.round((j.received / j.total) * 100)) : 0,
   }));
 }
@@ -5127,7 +5273,11 @@ async function dlFinish(job, chunks) {
   dlReportIndicator(job, job.status === "error" ? "error" : "done");
   dlBroadcast();
   setTimeout(() => {
-    if (dlJobs.has(job.id)) {
+    const cur = dlJobs.get(job.id);
+    // Solo retirar si sigue terminal y sin temporal recuperable: reanudar
+    // reutiliza el id en curso, y un parcial retenido debe sobrevivir en el
+    // registro el tiempo que haga falta para poder guardarlo.
+    if (cur && (cur.status === "done" || cur.status === "error") && !cur._sinkTmp && !cur._restoredSink) {
       dlJobs.delete(job.id);
       dlBroadcast();
     }
@@ -5626,9 +5776,14 @@ function renderDlJobs() {
     if ((j.status === "downloading" || j.status === "queued") && !j.live) {
       actions.appendChild(dlRowBtn("Cancelar", () => { dlCancel(job); refreshDlDialog(); }));
     }
+    if ((j.kind === "hls" || j.kind === "dash") && (j._restoredSink || j._sinkTmp || j.sinkTmp) && (j.status === "paused" || j.status === "error")) {
+      actions.appendChild(dlRowBtn("Guardar parcial", () => dlDeliverRestoredSink(job)));
+    }
     if (j.status === "done" || j.status === "error") {
       actions.appendChild(dlRowBtn("Quitar", () => {
         if (job) {
+          if (job._sinkTmp) dlRemoveOpfsTmp(job._sinkTmp).catch(() => {});
+          if (job._restoredSink) dlRemoveOpfsTmp(job._restoredSink).catch(() => {});
           dlJobs.delete(job.id);
           dlCleanupJobStorage(job).catch(() => {});
         }
