@@ -58,7 +58,7 @@
     "check:vendor": "node scripts/check-vendor.mjs"
   },
   "devDependencies": {
-    "acorn": "8.18.0",
+    "acorn": "8.19.0",
     "eslint": "^9.39.5",
     "puppeteer-core": "25.4.0",
     "web-ext": "^8.3.0"
