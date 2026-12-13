@@ -162,7 +162,7 @@ jobs:
 
       - name: Subir resultados de los tests
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unit-test-logs-${{ matrix.os }}-node${{ matrix.node }}
           path: |
@@ -266,7 +266,7 @@ jobs:
 
       - name: Subir artefactos
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: extension-packages
           # `chromium/` y `firefox/` van en directorios distintos A PROPÓSITO:
@@ -279,7 +279,7 @@ jobs:
 
       - name: Subir capturas y resultados
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: integration-results
           path: tests/results/
