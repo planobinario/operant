@@ -53,6 +53,8 @@ const panelEval = (p, expr, label, ms = 12000) =>
       `--load-extension=${EXT_SRC}`,
       `--disable-extensions-except=${EXT_SRC}`,
       "--enable-unsafe-extension-debugging",
+      // /dev/shm limitado en CI: sin esto Chrome se estrella al arrancar.
+      "--disable-dev-shm-usage",
       "--no-first-run",
       "--no-default-browser-check",
     ],

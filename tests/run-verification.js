@@ -688,6 +688,9 @@ const publicCases = [
         "--enable-unsafe-extension-debugging",
         "--autoplay-policy=no-user-gesture-required",
         "--mute-audio",
+        // El /dev/shm del runner de CI es minúsculo: sin esto Chrome se
+        // estrella al arrancar (segfault Code: null) de forma intermitente.
+        "--disable-dev-shm-usage",
         "--no-first-run",
         "--no-default-browser-check",
       ],
