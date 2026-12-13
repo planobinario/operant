@@ -213,7 +213,7 @@ pub fn uninstall(interactive: bool) -> Result<(), String> {
 pub fn show_message_box(title: &str, message: &str, is_error: bool) {
     #[cfg(windows)]
     {
-        use std::os::ffi::OsStr;
+        use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
