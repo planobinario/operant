@@ -1,7 +1,7 @@
 # Política de privacidad de Operant
 
-**Versión del producto:** 0.5.1
-**Última actualización:** 2026-10-05
+**Versión del producto:** 0.5.2
+**Última actualización:** 2026-12-13
 **Ámbito:** la extensión `Operant - Media Engine & Browser Agent` para Chrome
 (114+) y Firefox (128+), y el host nativo opcional `operant-host.exe`.
 

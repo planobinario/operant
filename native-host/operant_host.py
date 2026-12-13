@@ -29,7 +29,7 @@ import uuid
 import zipfile
 
 HOST_NAME = "com.operant.native_host"
-GH_UA = "operant/0.5.1"
+GH_UA = "operant/0.5.2"
 CACHE_TTL_SECONDS = 24 * 3600
 YTDLP_DL_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/"
 GYAN_FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"

@@ -32,7 +32,7 @@ body:
     id: version
     attributes:
       label: Versión de Operant
-      placeholder: "0.5.1 (o el commit/tag si es desde código)"
+      placeholder: "0.5.2 (o el commit/tag si es desde código)"
     validations:
       required: true
   - type: input

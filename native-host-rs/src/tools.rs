@@ -16,7 +16,7 @@ pub const YTDLP_DL_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest
 pub const GYAN_FFMPEG_URL: &str =
     "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
 pub const BTBN_DL_URL: &str = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/";
-pub const GH_UA: &str = "operant/0.5.1";
+pub const GH_UA: &str = "operant/0.5.2";
 
 /// Techo de descarga de yt-dlp (el binario pesa ~20 MB; 100 MB es holgado).
 pub const YTDLP_MAX_BYTES: u64 = 100 * 1024 * 1024;

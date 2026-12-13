@@ -1,6 +1,6 @@
 [package]
 name = "operant-host"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 authors = ["Emilio Minkov"]
 description = "Operant native messaging host — Rust companion for the Operant browser extension (media processing with ffmpeg/yt-dlp)"

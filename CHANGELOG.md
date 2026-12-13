@@ -5,6 +5,19 @@ fechas son las de git; el detalle fino vive en el historial de commits.
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-12-13
+
+### Corregido
+
+- **El timeout mata al árbol entero**: los procesos capturados nacen en su
+  propio grupo y, al vencer el deadline, se mata al grupo (killpg en unix,
+  `taskkill /T` en Windows) en vez de solo al hijo directo. Antes, un nieto
+  que heredaba stdout/stderr (un `sleep` tras `sh`, un ffmpeg de yt-dlp)
+  mantenía los pipes abiertos y los hilos lectores esperaban a que
+  terminara por su cuenta: el timeout no mandaba nada. Añadida gracia
+  acotada al join y test de regresión determinista con nieto en segundo
+  plano. 64 tests de Rust en verde.
+
 ## [0.5.1] — 2026-12-13
 
 ### Añadido
