@@ -97,6 +97,30 @@ try {
   /* sin DNR en este navegador */
 }
 
+// Barrido OPFS del SW al despertar: los temporales de descargas del SW
+// (operant-hls-sw) de una encarnacion muerta quedan huerfanos para siempre
+// si el job murio con el SW (kill por inactividad). Al despertar no hay
+// ningun job en curso en ESTA encarnacion: seguro borrarlos todos.
+try {
+  if (navigator.storage?.getDirectory) {
+    const sweepStart = Date.now();
+    navigator.storage.getDirectory().then(async (root) => {
+      const dir = await root.getDirectoryHandle("operant-hls-sw", { create: false }).catch(() => null);
+      if (!dir) return;
+      for await (const [name] of dir.entries()) {
+        // Solo huerfanos de encarnaciones anteriores: un job que haya
+        // despertado a este SW y creado su temporal a mitad del barrido
+        // tiene timestamp >= sweepStart y no debe borrarse en plena descarga.
+        const m = /^job-(\d+)-/.exec(name);
+        if (m && Number(m[1]) >= sweepStart) continue;
+        await dir.removeEntry(name).catch(() => {});
+      }
+    }).catch(() => {});
+  }
+} catch {
+  /* sin OPFS en este navegador */
+}
+
 function allocDnrRuleId() {
   if (dnrNextRuleId >= DNR_RULE_BASE + DNR_RULE_SPACE) {
     // Anillo agotado (no ocurre en uso real: ~20 reglas vivas). Se reinicia el
@@ -152,7 +176,30 @@ async function hasCookiesPermission() {
 
 // Inyecta Referer (y Cookie si hay permiso) en las peticiones de la extensión
 // hacia una URL o un host. `key` identifica la regla viva para poder retirarla.
-async function dnrInstallAuthRule(key, target, referer) {
+// Lock por clave: dos installs concurrentes de la misma URL/host se leian
+// el mapa antes de escribirlo (ambos veian "no existe") y acababan con dos
+// reglas vivas y conteos cruzados (403 intermitente al retirar el primero).
+const dnrLocks = new Map();
+async function withDnrKeyLock(key, fn) {
+  const prev = dnrLocks.get(key) || Promise.resolve();
+  let release;
+  const mine = new Promise((r) => { release = r; });
+  const chain = prev.then(() => mine);
+  dnrLocks.set(key, chain);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (dnrLocks.get(key) === chain) dnrLocks.delete(key);
+  }
+}
+
+function dnrInstallAuthRule(key, target, referer) {
+  return withDnrKeyLock(key, () => dnrInstallAuthRuleLocked(key, target, referer));
+}
+
+async function dnrInstallAuthRuleLocked(key, target, referer) {
   if (!chrome.declarativeNetRequest) return false;
   // Refcount por clave: dos operaciones concurrentes sobre la misma URL/host
   // compartian regla, y el finally de la primera la retiraba bajo la segunda
@@ -206,7 +253,11 @@ async function dnrInstallAuthRule(key, target, referer) {
   }
 }
 
-async function dnrRemoveAuthRule(key) {
+function dnrRemoveAuthRule(key) {
+  return withDnrKeyLock(key, () => dnrRemoveAuthRuleLocked(key));
+}
+
+async function dnrRemoveAuthRuleLocked(key) {
   if (!chrome.declarativeNetRequest) return;
   const entry = dnrAuthRules.get(key);
   if (!entry) return;
@@ -1491,14 +1542,29 @@ function revokeBlobUrlWhenDone(objUrl, downloadId) {
 function monitorDownloadId(id) {
   return new Promise((resolve) => {
     let settled = false;
+    // Watchdog de estancamiento: una descarga en "paused" eterno (o un blob
+    // revocado sin estado terminal) no debe dejar el job colgado para
+    // siempre. Solo cuenta progreso real (bytesReceived creciente).
+    let lastProgressAt = Date.now();
+    let lastBytes = -1;
+    const watchdog = setInterval(() => {
+      if (Date.now() - lastProgressAt > 10 * 60 * 1000) {
+        finish({ ok: false, error: "descarga estancada (sin progreso en 10 min)" });
+      }
+    }, 60000);
     const finish = (r) => {
       if (settled) return;
       settled = true;
+      clearInterval(watchdog);
       try { chrome.downloads.onChanged.removeListener(listener); } catch { /* ya removido */ }
       resolve(r);
     };
     const listener = async (delta) => {
       if (delta.id !== id || !delta.state) return;
+      if (typeof delta.bytesReceived === "number" && delta.bytesReceived !== lastBytes) {
+        lastBytes = delta.bytesReceived;
+        lastProgressAt = Date.now();
+      }
       if (delta.state.current === "complete") {
         const r = await chrome.downloads.search({ id }).catch(() => null);
         const d = r && r[0];
@@ -1515,6 +1581,7 @@ function monitorDownloadId(id) {
       const r = await chrome.downloads.search({ id }).catch(() => null);
       const d = r && r[0];
       if (!d) return finish({ ok: false, error: "la descarga no se pudo iniciar" });
+      if (typeof d.bytesReceived === "number") lastBytes = d.bytesReceived;
       if (d.state === "complete") finish({ ok: true, bytes: d.fileSize || 0 });
       else if (d.state === "interrupted") finish({ ok: false, error: `descarga interrumpida (${d.error || "desconocido"})` });
     })();
@@ -2547,10 +2614,84 @@ function recFail(message) {
   recBroadcast({ state: "error", message });
 }
 
+// Sink OPFS en el SW (mismo patrón que el panel): el motor escribe los
+// segmentos en orden a un temporal en disco; la RAM queda acotada por la
+// ventana de concurrencia y NO hay tope de 128MB (el fichero jamás pasa
+// entero por memoria del SW ni por mensajería: lo entrega el offscreen
+// leyendo OPFS del mismo origen).
+const SW_OPFS_DIR = "operant-hls-sw";
+async function swMakeOpfsSink() {
+  try {
+    if (!navigator.storage?.getDirectory) return null;
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle(SW_OPFS_DIR, { create: true });
+    const tmpName = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`;
+    const handle = await dir.getFileHandle(tmpName, { create: true });
+    // Escritura duradera por segmento (espejo del sink del panel): un
+    // writable abierto sin close() no commitea; si el SW muere a mitad, lo
+    // escrito en buffer se perderia. Reabrir+seek+write+close por chunk.
+    let offset = 0;
+    let chain = Promise.resolve();
+    return {
+      tmpName,
+      sink: {
+        write: (part) => {
+          chain = chain.then(async () => {
+            const w = await handle.createWritable({ keepExistingData: true });
+            try {
+              await w.seek(offset);
+              await w.write(part);
+              await w.close();
+            } catch (e) {
+              try { await w.abort(); } catch { /* ya cerrado */ }
+              throw e;
+            }
+            offset += part.byteLength ?? part.size ?? 0;
+          });
+          return chain;
+        },
+      },
+      async finishFile() {
+        await chain;
+        return await handle.getFile();
+      },
+      async cleanup() {
+        try { await chain; } catch { /* escritura en curso fallida: se borra igual */ }
+        try { await dir.removeEntry(tmpName); } catch { /* ya borrado */ }
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Entrega un fichero OPFS ya escrito vía offscreen (ver offscreen.js, tipo
+// operant-deliver-opfs): localiza y monitoriza la descarga como siempre.
+async function deliverFileViaOffscreen(dirName, tmpName, mime, filename, size) {
+  if (!(await ensureOffscreenDocument())) return null;
+  const beforeIds = new Set((await chrome.downloads.search({ limit: 500 }).catch(() => [])).map((d) => d.id));
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "operant-deliver-opfs", dir: dirName, name: tmpName, mime, filename });
+  } catch {
+    return null;
+  }
+  if (!res?.ok) return null;
+  const item = await waitForNewDownload({
+    searchFn: () => chrome.downloads.search({ limit: 500 }),
+    beforeIds,
+    filename,
+    size: size || 0,
+    timeoutMs: 20000,
+  });
+  if (!item) return null;
+  return monitorDownloadId(item.id);
+}
+
 // --- Ruta rápida HLS en el SW (fallback del overlay sin host nativo) ---
-// Ejecuta el MISMO motor hls-fast.js que el panel. Entrega por data URL
-// chunked (el SW de MV3 no tiene URL.createObjectURL) con el tope de 128 MB ya
-// establecido en el proyecto. El progreso se difunde al panel si está abierto.
+// Ejecuta el MISMO motor hls-fast.js que el panel, con sink OPFS: sin tope
+// de tamaño (el tope de 128MB queda solo para el fallback en memoria si
+// OPFS no existiera). El progreso se difunde al panel si está abierto.
 async function swFastHls(url, filename, tabId) {
   let pageUrl = "";
   try {
@@ -2559,10 +2700,13 @@ async function swFastHls(url, filename, tabId) {
     pageUrl = ""; // pestaña cerrada mientras se descargaba
   }
   const hostRules = new Set();
+  let opfsSink = null;
   try {
+    opfsSink = await swMakeOpfsSink();
     const result = await HLSFast.downloadHls({
       url,
       concurrency: 6,
+      streamSink: opfsSink?.sink || null,
       allowLive: false, // sin botón de parada en el SW: un live no debe colgarse aquí
       requireAudio: true, // variante muda (audio separado) → error honesto, no vídeo sin sonido
       beforeFetch: async (segUrl) => {
@@ -2582,12 +2726,6 @@ async function swFastHls(url, filename, tabId) {
         }
       },
     });
-    const bytes = new Uint8Array(await result.blob.arrayBuffer());
-    if (bytes.length > 128 * 1024 * 1024) {
-      throw new Error(
-        `El vídeo (${(bytes.length / 1048576).toFixed(0)} MB) supera el límite de entrega por data URL (128 MB). Abre el panel y usa la ruta rápida allí (cola sin ese límite).`
-      );
-    }
     const mime = result.kind === "ts" ? "video/mp2t" : "video/mp4";
     // Nombre de archivo: los manifiestos suelen llamarse playlist/master/
     // dynamic — con nombre genérico se usa el TÍTULO de la pestaña (genérico
@@ -2609,13 +2747,50 @@ async function swFastHls(url, filename, tabId) {
       url,
       result.kind === "ts" ? "ts" : "mp4"
     );
-    let delivered = await deliverBytesViaOffscreen(bytes, mime, name);
-    if (!delivered) {
-      const dataUrl = bytesToDataUrl(bytes, mime);
-      const downloadId = await chrome.downloads.download({ url: dataUrl, filename: name, conflictAction: "uniquify" });
-      delivered = await monitorDownloadId(downloadId); // honesto hasta el final
+    // Entrega: OPFS (sin tope) preferente; memoria solo como fallback sin
+    // OPFS (con su tope honesto de 128MB, porque el blob entero pasaria por
+    // RAM del SW y por data URL).
+    let delivered = null;
+    let headBytesForAudio = null;
+    if (result.streamed && opfsSink) {
+      const file = await opfsSink.finishFile();
+      delivered = await deliverFileViaOffscreen(SW_OPFS_DIR, opfsSink.tmpName, mime, name, file.size);
+      if (delivered && !delivered.ok) delivered = null;
+      if (!delivered && file.size <= 128 * 1024 * 1024) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        delivered = await deliverBytesViaOffscreen(bytes, mime, name);
+        if (!delivered) {
+          const dataUrl = bytesToDataUrl(bytes, mime);
+          const downloadId = await chrome.downloads.download({ url: dataUrl, filename: name, conflictAction: "uniquify" });
+          delivered = await monitorDownloadId(downloadId);
+        }
+        headBytesForAudio = bytes.subarray(0, Math.min(bytes.length, 3 * 1024 * 1024));
+      }
+      if (delivered && !headBytesForAudio) {
+        try {
+          headBytesForAudio = new Uint8Array(await file.slice(0, 3 * 1024 * 1024).arrayBuffer());
+        } catch { /* sin verificacion de audio: no avisar en falso */ }
+      }
+      if (!delivered && file.size > 128 * 1024 * 1024) {
+        throw new Error("Sin entrega OPFS disponible para un fichero tan grande: abre el panel y usa la ruta rapida alli (cola en streaming).");
+      }
+    } else {
+      const bytes = new Uint8Array(await result.blob.arrayBuffer());
+      if (bytes.length > 128 * 1024 * 1024) {
+        throw new Error(
+          `El vídeo (${(bytes.length / 1048576).toFixed(0)} MB) supera el límite de entrega en memoria (128 MB) y OPFS no está disponible aquí. Abre el panel y usa la ruta rápida allí (cola sin ese límite).`
+        );
+      }
+      delivered = await deliverBytesViaOffscreen(bytes, mime, name);
+      if (delivered && !delivered.ok) delivered = null;
+      if (!delivered) {
+        const dataUrl = bytesToDataUrl(bytes, mime);
+        const downloadId = await chrome.downloads.download({ url: dataUrl, filename: name, conflictAction: "uniquify" });
+        delivered = await monitorDownloadId(downloadId); // honesto hasta el final
+      }
+      headBytesForAudio = bytes.subarray(0, Math.min(bytes.length, 3 * 1024 * 1024));
     }
-    if (!delivered.ok) throw new Error(delivered.error);
+    if (!delivered?.ok) throw new Error(delivered?.error || "entrega no confirmada");
     const mb = (result.bytes / 1048576).toFixed(1);
     // Verificación honesta de pista de audio (las cajas moov/trak van al
     // principio, así que basta con mirar la cabeza).
@@ -2628,7 +2803,10 @@ async function swFastHls(url, filename, tabId) {
     // de que la descarga ya se hubiera entregado: el usuario veía "falló" en
     // una descarga completada.
     const noAudio =
-      result.kind !== "ts" && !bytesContainAscii(bytes, "soun", 3 * 1024 * 1024);
+      result.kind !== "ts" &&
+      (headBytesForAudio
+        ? !bytesContainAscii(headBytesForAudio, "soun", headBytesForAudio.length)
+        : result.hasAudio === false);
     return {
       ok: true,
       note: `Descarga completada y verificada: ${result.segments} segmentos, ${mb} MB.` +
@@ -2640,6 +2818,10 @@ async function swFastHls(url, filename, tabId) {
     for (const host of hostRules) dnrClearRefererHostRule(host);
     // Los tokens AES expiran: no arrastrar claves entre descargas.
     HLSFast.clearKeyCache();
+    // Temporal OPFS: borrar SIEMPRE (entregado o no).
+    if (opfsSink) {
+      try { await opfsSink.cleanup(); } catch { /* ya borrado */ }
+    }
   }
 }
 

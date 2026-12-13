@@ -15,6 +15,18 @@ async function deliverEntry(entry) {
     if (entry.kind === "url") {
       url = String(entry.url || "");
       if (!url) return { ok: false };
+    } else if (entry.kind === "opfs") {
+      // Fichero ya escrito en OPFS por el SW (sin pasar por memoria ni por
+      // mensajería): se abre, se envuelve en Blob y se entrega con nombre.
+      // Revocar tarde (30min): una descarga grande tarda en escribirse.
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle(entry.dir || "operant-hls-sw", { create: false });
+      const fh = await dir.getFileHandle(entry.name);
+      const file = await fh.getFile();
+      const blob = new Blob([file], { type: entry.mime || "application/octet-stream" });
+      url = URL.createObjectURL(blob);
+      entry._longLived = true;
+      revoke = () => URL.revokeObjectURL(url);
     } else {
       // Los bytes viajan en base64: la mensajería de extensiones serializa
       // a JSON (también por puerto) y un ArrayBuffer llegaba como {} —
@@ -33,7 +45,7 @@ async function deliverEntry(entry) {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    if (revoke) setTimeout(revoke, 30000);
+    if (revoke) setTimeout(revoke, entry._longLived ? 30 * 60 * 1000 : 30000);
     return { ok: true };
   } catch {
     if (revoke) {
@@ -56,6 +68,9 @@ chrome.runtime.onConnect.addListener((port) => {
 // Variante URL (data: ya construida por el SW): el mensaje clásico basta
 // (es una cadena, JSON-safe).
 chrome.runtime.onMessage.addListener(async (msg) => {
+  if (msg?.type === "operant-deliver-opfs") {
+    return deliverEntry({ kind: "opfs", dir: msg.dir, name: msg.name, mime: msg.mime, filename: msg.filename });
+  }
   if (msg?.type !== "operant-deliver-url") return;
   return deliverEntry({ kind: "url", url: msg.url, filename: msg.filename });
 });
