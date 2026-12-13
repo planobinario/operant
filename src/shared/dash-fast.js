@@ -30,13 +30,46 @@
   // Igual que `readCapped` de media-core: si el cuerpo es un stream se lee por
   // chunks hasta el tope y se cancela el resto; si no, se cae a res.text()
   // (no hay forma de acotar sin consumirlo en ese camino).
+  // Cuerpo completo con timeout de ESTANCAMIENTO por chunk (30s): un cuerpo
+  // colgado a mitad no puede bloquear el job para siempre.
+  async function readBodyStallCapped(res, stallMs = 30000) {
+    if (!res.body?.getReader) return new Uint8Array(await res.arrayBuffer());
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        let timer = null;
+        const part = await Promise.race([
+          reader.read(),
+          new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout cuerpo 30s")), stallMs); }),
+        ]).finally(() => { if (timer) clearTimeout(timer); });
+        if (part.done) break;
+        chunks.push(part.value);
+        total += part.value.length;
+      }
+    } catch (e) {
+      try { await reader.cancel(); } catch { /* ya cortado */ }
+      throw e;
+    }
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { out.set(c, off); off += c.length; }
+    return out;
+  }
+
   async function readCappedText(res, cap) {
     if (res?.body?.getReader) {
       const reader = res.body.getReader();
       const chunks = [];
       let total = 0;
       while (total < cap) {
-        const { done, value } = await reader.read();
+        let timer = null;
+        const part = await Promise.race([
+          reader.read(),
+          new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout cuerpo 30s")), 30000); }),
+        ]).finally(() => { if (timer) clearTimeout(timer); });
+        const { done, value } = part;
         if (done) break;
         if (!value || !value.byteLength) continue;
         const take = Math.min(value.byteLength, cap - total);
@@ -158,20 +191,28 @@
         const opts = { ...mode, ...o, credentials: mode.credentials };
         if (o.cache === undefined) opts.cache = mode.cache;
         if (mode.referrerPolicy && o.referrerPolicy === undefined) opts.referrerPolicy = mode.referrerPolicy;
-        if (callerSignal) opts.signal = callerSignal;
-        let timer = null;
+        // AbortController real por intento (no Promise.race): el timeout y
+        // la cancelacion del llamador ABORTAN el fetch perdedor de verdad
+        // (sin zombies compitiendo por conexiones) y acotan las cabeceras;
+        // el cuerpo lo acota readBodyStallCapped.
+        const ctl = new AbortController();
+        const onCallerAbort = () => { try { ctl.abort(); } catch {} };
+        if (callerSignal) {
+          if (callerSignal.aborted) ctl.abort();
+          else callerSignal.addEventListener?.("abort", onCallerAbort, { once: true });
+        }
+        const timer = setTimeout(() => { try { ctl.abort(); } catch {} }, 30000);
+        opts.signal = ctl.signal;
         try {
-          const res = await Promise.race([
-            fetchImpl(u, opts),
-            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout 30s")), 30000); }),
-          ]);
+          const res = await fetchImpl(u, opts);
           lastRes = res;
           if (res.ok || ![401, 403].includes(res.status)) return res;
         } catch (e) {
           if (callerSignal?.aborted) throw new Error("Descarga cancelada.");
           lastErr = e;
         } finally {
-          if (timer) clearTimeout(timer);
+          clearTimeout(timer);
+          if (callerSignal) callerSignal.removeEventListener?.("abort", onCallerAbort);
         }
       }
       if (lastRes) return lastRes;
@@ -208,7 +249,7 @@
             if (Number.isFinite(ra) && ra > 0) retryAfterSec = ra;
             throw new Error(`HTTP ${res.status}`);
           }
-          return new Uint8Array(await res.arrayBuffer());
+          return await readBodyStallCapped(res);
         } catch (e) {
           lastErr = e;
           if (aborted()) throw new Error("Descarga cancelada.");

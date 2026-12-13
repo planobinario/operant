@@ -363,12 +363,50 @@
         ? await fetchResource.fetchUrl(key.uri)
         : await fetchImpl(key.uri, { credentials: "include", cache: "no-store" });
     if (!res.ok) throw new Error(`No se pudo obtener la clave AES (${res.status}): ${key.uri}`);
-    const buf = new Uint8Array(await res.arrayBuffer());
+    const buf = await readBodyStallCapped(res);
     if (buf.length !== 16) throw new Error(`La clave AES mide ${buf.length} bytes (esperados 16): ${key.uri}`);
     if (keyCache.has(key.uri)) keyCache.delete(key.uri);
     keyCache.set(key.uri, buf);
     while (keyCache.size > 32) keyCache.delete(keyCache.keys().next().value);
     return buf;
+  }
+
+  // Igualdad de contenido (para deduplicar inits re-descargados tras un
+  // refresco de manifiesto: identidad de objeto ya no sirve si el init se
+  // re-pide y llega como otro Uint8Array con el mismo contenido).
+  function sameBytes(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  // Lee el cuerpo completo con timeout de ESTANCAMIENTO (30s sin datos =
+  // error): un cuerpo colgado a mitad no puede bloquear el job para siempre.
+  // El timeout de cabeceras lo impone doFetch; este acota el cuerpo.
+  async function readBodyStallCapped(res, stallMs = 30000) {
+    if (!res.body?.getReader) return new Uint8Array(await res.arrayBuffer());
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        let timer = null;
+        const part = await Promise.race([
+          reader.read(),
+          new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout cuerpo 30s")), stallMs); }),
+        ]).finally(() => { if (timer) clearTimeout(timer); });
+        if (part.done) break;
+        chunks.push(part.value);
+        total += part.value.length;
+      }
+    } catch (e) {
+      try { await reader.cancel(); } catch { /* ya cortado */ }
+      throw e;
+    }
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { out.set(c, off); off += c.length; }
+    return out;
   }
 
   async function decryptAes128(keyBytes, ivBytes, data) {
@@ -393,7 +431,7 @@
       throwIfAborted();
       const res = await doFetch(playlistUrl, { cache: "no-store" });
       if (!res.ok) throw new Error(`No se pudo leer el manifiesto (HTTP ${res.status}): ${playlistUrl}`);
-      text = await res.text();
+      text = new TextDecoder().decode(await readBodyStallCapped(res));
       if (!text.includes("#EXTM3U")) {
         throw new Error("La URL no es un manifiesto HLS (falta #EXTM3U).");
       }
@@ -445,7 +483,7 @@
             if (Number.isFinite(ra) && ra > 0) retryAfterSec = ra;
             throw new Error(`HTTP ${res.status}`);
           }
-          const buf = new Uint8Array(await res.arrayBuffer());
+          const buf = await readBodyStallCapped(res);
           if (byterange && buf.byteLength !== byterange.length) {
             throw new Error(`BYTERANGE incompleto (${buf.byteLength}/${byterange.length})`);
           }
@@ -526,7 +564,7 @@
       }
       init = await pending;
     }
-    return { media: buf, init, discontinuity: !!seg.discontinuity };
+    return { media: buf, init, initUrl: seg.map?.url || null, discontinuity: !!seg.discontinuity };
   }
 
   // --- Descarga orquestada (VOD) ---
@@ -588,20 +626,28 @@
         const opts = { ...mode, ...o, credentials: mode.credentials };
         if (o.cache === undefined) opts.cache = mode.cache;
         if (mode.referrerPolicy && o.referrerPolicy === undefined) opts.referrerPolicy = mode.referrerPolicy;
-        if (callerSignal) opts.signal = callerSignal;
-        let timer = null;
+        // AbortController real por intento (no Promise.race): el timeout y
+        // la cancelacion del llamador ABORTAN el fetch perdedor de verdad
+        // (sin zombies compitiendo por conexiones) y acotan las cabeceras;
+        // el cuerpo lo acota readBodyStallCapped.
+        const ctl = new AbortController();
+        const onCallerAbort = () => { try { ctl.abort(); } catch {} };
+        if (callerSignal) {
+          if (callerSignal.aborted) ctl.abort();
+          else callerSignal.addEventListener?.("abort", onCallerAbort, { once: true });
+        }
+        const timer = setTimeout(() => { try { ctl.abort(); } catch {} }, 30000);
+        opts.signal = ctl.signal;
         try {
-          const res = await Promise.race([
-            fetchImpl(u, opts),
-            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout 30s")), 30000); }),
-          ]);
+          const res = await fetchImpl(u, opts);
           lastRes = res;
           if (res.ok || ![401, 403].includes(res.status)) return res;
         } catch (e) {
           if (callerSignal?.aborted) throw e;
           lastErr = e;
         } finally {
-          if (timer) clearTimeout(timer);
+          clearTimeout(timer);
+          if (callerSignal) callerSignal.removeEventListener?.("abort", onCallerAbort);
         }
       }
       if (lastRes) return lastRes;
@@ -690,7 +736,7 @@
         const i = flushCursor;
         try {
           const init = inits[i];
-          if (flushKind === "fmp4" && init && init !== lastInitFlushed) {
+          if (flushKind === "fmp4" && init && (media.segments[i].discontinuity || !sameBytes(init, lastInitFlushed))) {
             await streamSink.write(init);
             lastInitFlushed = init;
           }
@@ -741,6 +787,7 @@
         if (fatal) return;
         const i = nextIndex++;
         if (i >= total) return;
+        if (buffers[i] !== undefined) continue; // ya descargado (ronda tras refresco)
         try {
           await runSegment(media.segments[i], i);
         } catch (e) {
@@ -750,6 +797,63 @@
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, total) }, worker));
+    // Refresco unico ante 401/403 con progreso: los tokens firmados de CDN
+    // (Twitch/Pornhub-class) caducan a mitad de un VOD largo y el manifiesto
+    // re-pedido emite URLs frescas para los mismos seq. Se remapean SOLO los
+    // segmentos aun ausentes (por seq) y se reanuda sin repetir lo bajado.
+    // Sin progreso (done=0) no aplica: un 403 inicial es un problema de
+    // acceso, no de expiracion, y reintentar el manifiesto no lo arregla.
+    if (fatal && done > 0 && !aborted() && /HTTP 40(1|3)/.test(String(fatal?.message || fatal))) {
+      let refreshed = false;
+      try {
+        const r2 = await resolveVariantPlaylist({ url, quality, doFetch, throwIfAborted });
+        // Misma variante que la inicial: mezclar rendiciones corromperia el
+        // fichero (otra resolucion/bitrate a mitad de descarga).
+        const sameVariant = !variant || !r2.variant || r2.variant.url === variant.url;
+        if (sameVariant) {
+          // Reset de cursores BYTERANGE de las URLs de ESTA playlist antes
+          // de re-parsear: los offsets implicitos deben recomputarse desde
+          // el principio del recurso (los segmentos ya bajados conservan
+          // los suyos, materializados en sus objetos). Sin esto, el segundo
+          // parseo asigna offsets desplazados +total y el refresco rompe
+          // justo los playlists de un solo fichero.
+          for (const rawLine of String(r2.text || "").split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            if (line.startsWith("#")) {
+              const mu = line.match(/URI="([^"]+)"/);
+              if (mu) engineState.byterangeCursors.delete(resolveUrl(mu[1], r2.playlistUrl));
+              continue;
+            }
+            engineState.byterangeCursors.delete(resolveUrl(line, r2.playlistUrl));
+          }
+          const m2 = parseMedia(r2.text, r2.playlistUrl);
+          if (m2?.segments?.length) {
+            const bySeq = new Map(m2.segments.map((sg) => [sg.seq, sg]));
+            for (let i = 0; i < total; i++) {
+              if (buffers[i] !== undefined) continue;
+              const cur = media.segments[i];
+              // SOLO por seq: el fallback por indice colaria el segmento
+              // equivocado en silencio si el manifiesto cambio de estructura.
+              const fresh = bySeq.get(cur.seq);
+              if (fresh && fresh.url !== cur.url) media.segments[i] = fresh;
+            }
+            // Aunque ninguna URL cambie (renovacion por cookie/sesion o 403
+            // transitorio de rate-limit): reintentar los ausentes una vez.
+            mapBuffers.clear(); // los init tambien pueden llevar token viejo
+            keyCache.clear(); // la clave pudo rotar con la misma URI
+            nextIndex = buffers.findIndex((b) => b === undefined);
+            refreshed = nextIndex >= 0;
+          }
+        }
+      } catch {
+        /* sin refresco usable: se relanza el error original */
+      }
+      if (refreshed) {
+        fatal = null;
+        await Promise.all(Array.from({ length: Math.min(concurrency, total) }, worker));
+      }
+    }
     if (fatal) throw fatal;
     throwIfAborted();
 
@@ -794,7 +898,7 @@
       let lastInit = null;
       for (let i = 0; i < buffers.length; i++) {
         const init = inits[i];
-        if (init && init !== lastInit) {
+        if (init && (media.segments[i].discontinuity || !sameBytes(init, lastInit))) {
           parts.push(init);
           lastInit = init;
         }
@@ -867,20 +971,28 @@
         const opts = { ...mode, ...o, credentials: mode.credentials };
         if (o.cache === undefined) opts.cache = mode.cache;
         if (mode.referrerPolicy && o.referrerPolicy === undefined) opts.referrerPolicy = mode.referrerPolicy;
-        if (callerSignal) opts.signal = callerSignal;
-        let timer = null;
+        // AbortController real por intento (no Promise.race): el timeout y
+        // la cancelacion del llamador ABORTAN el fetch perdedor de verdad
+        // (sin zombies compitiendo por conexiones) y acotan las cabeceras;
+        // el cuerpo lo acota readBodyStallCapped.
+        const ctl = new AbortController();
+        const onCallerAbort = () => { try { ctl.abort(); } catch {} };
+        if (callerSignal) {
+          if (callerSignal.aborted) ctl.abort();
+          else callerSignal.addEventListener?.("abort", onCallerAbort, { once: true });
+        }
+        const timer = setTimeout(() => { try { ctl.abort(); } catch {} }, 30000);
+        opts.signal = ctl.signal;
         try {
-          const res = await Promise.race([
-            fetchImpl(u, opts),
-            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout 30s")), 30000); }),
-          ]);
+          const res = await fetchImpl(u, opts);
           lastRes = res;
           if (res.ok || ![401, 403].includes(res.status)) return res;
         } catch (e) {
           if (callerSignal?.aborted) throw e;
           lastErr = e;
         } finally {
-          if (timer) clearTimeout(timer);
+          clearTimeout(timer);
+          if (callerSignal) callerSignal.removeEventListener?.("abort", onCallerAbort);
         }
       }
       if (lastRes) return lastRes;
@@ -1063,12 +1175,13 @@
       let intervalMs = 4000;
       let first = true;
       while (!fatal) {
+        if (liveSinkError) { stopping = true; return; }
         if (aborted()) stopping = true;
         if (stopping) return;
         try {
           const res = await doFetch(playlistUrl, { cache: "no-store" });
           if (!res.ok) throw new Error(`No se pudo leer el manifiesto (HTTP ${res.status}): ${playlistUrl}`);
-          const text = await res.text();
+          const text = new TextDecoder().decode(await readBodyStallCapped(res));
           const media = parseMedia(text, playlistUrl, { skipSeqs: seen });
           if (!media || !media.segments.length) {
             // Playlist sin segmentos: puede ser un vaciado transitorio del

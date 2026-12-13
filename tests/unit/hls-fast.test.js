@@ -397,6 +397,55 @@ describe("downloadHls — de extremo a extremo", () => {
     assert.ok(keyCalls.length >= 2, "debe haber reintentos por la escalera");
   });
 
+  test("token caducado a mitad de un VOD: refresca el manifiesto una vez y completa", async () => {
+    const parts = [0, 1, 2, 3].map((i) => new TextEncoder().encode(`seg-${i}-contenido;`));
+    const playlistFor = (tok) => [
+      "#EXTM3U", "#EXT-X-TARGETDURATION:2", "#EXT-X-MEDIA-SEQUENCE:0",
+      ...[0, 1, 2, 3].flatMap((i) => ["#EXTINF:2,", `s${i}.ts?t=${tok}`]),
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    let playlistCalls = 0;
+    const routes = {
+      "https://cdn.tld/hls/v.m3u8": () => (++playlistCalls === 1 ? playlistFor("A") : playlistFor("B")),
+    };
+    for (let i = 0; i < 4; i++) {
+      routes[`https://cdn.tld/hls/s${i}.ts?t=A`] = i < 2 ? parts[i] : { __status: 403 };
+      routes[`https://cdn.tld/hls/s${i}.ts?t=B`] = parts[i];
+    }
+    const { fetchImpl } = makeNet(routes);
+    const r = await HLSFast.downloadHls({ url: "https://cdn.tld/hls/v.m3u8", fetchImpl, concurrency: 1 });
+    const expect = Buffer.concat(parts.map((p) => Buffer.from(p))).toString("utf8");
+    assert.equal(new TextDecoder().decode(await bytesOf(r.blob)), expect);
+    assert.ok(playlistCalls >= 2, "debió re-pedir el manifiesto tras el 403");
+  });
+
+  test("refresco fMP4: el init re-descargado NO se duplica a mitad de fichero", async () => {
+    const INIT = new TextEncoder().encode("....ftypINITINIT....");
+    const P0 = new TextEncoder().encode("primero;");
+    const P1 = new TextEncoder().encode("segundo;");
+    let playlistCalls = 0;
+    const playlistFor = (tok) => [
+      "#EXTM3U", "#EXT-X-TARGETDURATION:2", "#EXT-X-MEDIA-SEQUENCE:0",
+      `#EXT-X-MAP:URI="init.mp4?t=${tok}"`,
+      "#EXTINF:2,", `s0.ts?t=${tok}`,
+      "#EXTINF:2,", `s1.ts?t=${tok}`,
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    const { fetchImpl } = makeNet({
+      "https://cdn.tld/hls/v.m3u8": () => (++playlistCalls === 1 ? playlistFor("A") : playlistFor("B")),
+      "https://cdn.tld/hls/init.mp4?t=A": INIT,
+      "https://cdn.tld/hls/init.mp4?t=B": INIT.slice(),
+      "https://cdn.tld/hls/s0.ts?t=A": P0,
+      "https://cdn.tld/hls/s1.ts?t=A": { __status: 403 },
+      "https://cdn.tld/hls/s1.ts?t=B": P1,
+    });
+    const r = await HLSFast.downloadHls({ url: "https://cdn.tld/hls/v.m3u8", fetchImpl, concurrency: 1 });
+    const out = new TextDecoder().decode(await bytesOf(r.blob));
+    assert.equal(out.split("INITINIT").length - 1, 1, "el init debe aparecer una sola vez");
+    assert.ok(out.indexOf("INITINIT") < out.indexOf("primero;"), "init antes del primer segmento");
+    assert.ok(out.indexOf("primero;") < out.indexOf("segundo;"), "orden de segmentos conservado");
+  });
+
   test("la clave se reintenta ante un fallo transitorio", async () => {
     HLSFast.clearKeyCache();
     const KEY = Uint8Array.from(nodeCrypto.randomBytes(16));
