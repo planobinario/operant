@@ -517,7 +517,9 @@ const panelEval = (p, expr, label, ms = 12000) =>
   })`);
   check(s6b.cards > 0, `grid sigue pintado tras pushState (${s6b.cards} cards)`);
   check(s6b.emptyHidden === true, `sin estado vacio tras navegacion`);
-  check(/medios detectados/.test(s6b.status), `status coherente ("${s6b.status}")`);
+  // El panel responde en su locale: en el runner (en-US) el status viene en
+  // inglés; exigir solo el español hacía fallar la CI aunque el conteo fuera correcto.
+  check(/(medios? detectados?|media items? detected)/.test(s6b.status), `status coherente ("${s6b.status}")`);
   await panel6.close().catch(() => {});
   await tabSpa.close().catch(() => {});
 
