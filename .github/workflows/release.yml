@@ -140,8 +140,12 @@ jobs:
           cp operant-host.exe.sha256 dist-assets/
           cp web-ext-artifacts/chromium/*.zip "dist-assets/operant-${VER}-chromium.zip"
           cp web-ext-artifacts/firefox/*.zip "dist-assets/operant-${VER}-firefox.zip"
+          # Alias SIN version: la web enlaza releases/latest/download/operant-chromium.zip
+          # (estable entre releases; el nombre versionado cambia cada version).
+          cp "operant-${VER}-chromium.zip" operant-chromium.zip
+          cp "operant-${VER}-firefox.zip" operant-firefox.zip
           cd dist-assets
-          sha256sum operant-host.exe "operant-${VER}-chromium.zip" "operant-${VER}-firefox.zip" > SHA256SUMS
+          sha256sum operant-host.exe "operant-${VER}-chromium.zip" "operant-${VER}-firefox.zip" operant-chromium.zip operant-firefox.zip > SHA256SUMS
           cat SHA256SUMS
           ls -la
 
@@ -168,6 +172,8 @@ jobs:
             dist-assets/operant-host.exe
             dist-assets/operant-*-chromium.zip
             dist-assets/operant-*-firefox.zip
+            dist-assets/operant-chromium.zip
+            dist-assets/operant-firefox.zip
 
       - name: Publicar el release
         uses: softprops/action-gh-release@v2
@@ -181,6 +187,8 @@ jobs:
             dist-assets/operant-host.exe.sha256
             dist-assets/operant-*-chromium.zip
             dist-assets/operant-*-firefox.zip
+            dist-assets/operant-chromium.zip
+            dist-assets/operant-firefox.zip
             dist-assets/SHA256SUMS
           body: |
             ## Host nativo de Windows
