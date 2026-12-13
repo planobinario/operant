@@ -1,0 +1,36 @@
+name: Solicitud de funcionalidad
+description: Propón una capacidad nueva o una mejora de una existente
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Antes de proponer código: las funcionalidades que necesiten ampliar
+        permisos, destinos de red o superficies de ataque tienen un coste
+        de revisión alto en este proyecto (ver PRIVACY.md y el manifiesto).
+        Di el problema que resuelves, no solo la solución.
+  - type: textarea
+    id: problema
+    attributes:
+      label: Problema o necesidad
+      description: ¿Qué no puedes hacer hoy, o qué te cuesta demasiado?
+    validations:
+      required: true
+  - type: textarea
+    id: propuesta
+    attributes:
+      label: Propuesta
+      description: Cómo lo imaginas funcionando (superficie de UI, flujo, ajustes).
+    validations:
+      required: true
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas consideradas
+      description: Soluciones existentes (en Operant o fuera) y por qué no bastan.
+  - type: textarea
+    id: contexto
+    attributes:
+      label: Contexto adicional
+      description: Navegadores/sitios afectados, referencias, motivación. Sin URLs privadas con tokens ni datos personales.

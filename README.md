@@ -1,16 +1,48 @@
+<p align="center">
+  <img src="src/icons/icon128.png" width="112" alt="Operant" />
+</p>
+
 # Operant — Browser Agent & Media Engine
 
 <p align="center">
-  <strong>Motor de medios y agente de navegación para descubrimiento, extracción profunda y procesado de medios en la web moderna.</strong>
+  <strong>Motor de medios local para descubrimiento, extracción y procesado de medios en la web moderna.</strong><br/>
+  Sin cuentas. Sin servidores. Sin telemetría.
 </p>
 
 <p align="center">
+  <a href="https://github.com/planobinario/operant/releases/latest"><img src="https://img.shields.io/github/v/release/planobinario/operant.svg" alt="Última release" /></a>
+  <a href="https://github.com/planobinario/operant/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/planobinario/operant/ci.yml.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Manifest-V3-brightgreen.svg" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/Companion-Rust%20Standalone-orange.svg" alt="Rust Native Host" />
-  <img src="https://img.shields.io/badge/Engines-yt--dlp%20%7C%20ffmpeg-blue.svg" alt="Engines" />
-  <img src="https://img.shields.io/badge/Tests-212-success.svg" alt="Tests" />
-  <img src="https://img.shields.io/badge/License-GPL--3.0-lightgrey.svg" alt="License" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0--or--later-lightgrey.svg" alt="License: GPL-3.0-or-later" />
 </p>
+
+<p align="center">
+  <a href="https://operant.planobinario.com">Web oficial</a> ·
+  <a href="https://github.com/planobinario/operant/releases/latest">Descargar</a> ·
+  <a href="PRIVACY.md">Privacidad</a> ·
+  <a href="SECURITY.md">Seguridad</a> ·
+  <a href="CONTRIBUTING.md">Contribuir</a>
+</p>
+
+<p align="center">
+  <img src="https://operant.planobinario.com/panel-en.jpg" width="860" alt="Panel lateral de Operant con la lista de medios detectados en una página" />
+</p>
+
+---
+
+## Índice
+
+- [Descripción General](#descripción-general)
+- [Capacidades Principales](#capacidades-principales)
+- [Estructura del Repositorio](#estructura-del-repositorio)
+- [Instalación y Puesta en Marcha](#instalación-y-puesta-en-marcha)
+- [Scripts Disponibles](#scripts-disponibles)
+- [Sistema de Diseño y Estética](#sistema-de-diseño-y-estética)
+- [Permisos del Navegador](#permisos-del-navegador)
+- [Privacidad](#privacidad)
+- [Licencia](#licencia)
+- [Enlaces](#enlaces)
 
 ---
 
@@ -71,20 +103,26 @@ operant/
 │   ├── background.js                  # Service worker: captura webRequest, DNR, Native Messaging
 │   ├── content.js                     # Motor de escaneo profundo (DOM, links, deep attrs, CSS)
 │   ├── recorder-main.js               # Inyector de captura de buffers MSE en páginas web
+│   ├── offscreen.js / .html           # Entrega de descargas blob/OPFS con nombre correcto (Chromium)
+│   ├── panel-entry-chromium.js        # Entrada del panel/sidebar: sidePanel (Chromium)
+│   ├── panel-entry-gecko.js           # Entrada del panel/sidebar: sidebar_action (Firefox)
 │   ├── panel/
 │   │   ├── panel.html                 # Interfaz consolidada del panel lateral
 │   │   ├── panel.js                   # Lógica de UI, filtros, lightbox, descargas y estado
-│   │   └── panel.css                  # Sistema de diseño Operant (Warm Ink + Signal Red)
+│   │   ├── panel.css                  # Sistema de diseño Operant (Warm Ink + Signal Red)
+│   │   ├── player.html / .js          # Reproductor multimedia integrado
+│   │   └── theme-boot.js              # Arranque de tema sin parpadeo (claro/oscuro)
 │   ├── shared/
 │   │   ├── media-core.js              # Clasificador universal de medios y detección mágica
-│   │   ├── hls-fast.js                # Parser y descargador HLS en navegador (fMP4/TS)
+│   │   ├── hls-fast.js / dash-fast.js # Parsers y descargadores HLS/DASH en navegador (fMP4/TS)
 │   │   ├── filename.js                # Nombres de fichero seguros para la descarga
 │   │   ├── native-protocol.js         # Cliente del protocolo nativo v1/v2 (envelope + correlación)
+│   │   ├── dnr-filter.js              # Reglas declarativeNetRequest anti-hotlinking
+│   │   ├── fs-target.js               # Carpeta destino (File System Access API)
+│   │   ├── i18n.js / icons.js         # Textos es/en y gramática SVG de iconos
 │   │   └── dl-indicator.js            # Anillo de progreso y micro-interacciones de descarga
-│   ├── vendor/
-│   │   ├── jszip.min.js               # Empaquetador ZIP local sin dependencias de red
-│   │   ├── hls.min.js                 # hls.js vendorizado (reproductor HLS)
-│   │   └── dash.all.min.js            # dash.js vendorizado (reproductor DASH)
+│   ├── _locales/                      # Cadenas de tienda y chrome://extensions (es/en)
+│   ├── vendor/                        # hls.js, dash.js y JSZip vendorizados (SHA-256 fijado)
 │   └── icons/                         # Identidad visual de la extensión (16, 48, 128 px)
 │
 ├── native-host/                       # Aplicación satélite Native Messaging
@@ -98,11 +136,15 @@ operant/
 │   └── src/                           # main.rs, installer.rs, protocol.rs, tools.rs, ytdl.rs,
 │                                      # recorder.rs, ffmpeg_ops.rs, proc.rs
 │
-├── TESTING.md                         # Instantánea histórica de la batería (raíz, no en tests/)
+├── scripts/                           # Gates herméticos: sintaxis, manifest, secretos, vendor, baseline
+├── docs/                              # Protocolo nativo, rotación de claves y documentos de diseño
+├── .github/workflows/                 # CI (sintaxis, tests, lint, Rust, Firefox) y release firmado
 │
 └── tests/                             # Batería exhaustiva de pruebas funcionales
-    ├── run-verification.js            # Runner automatizado con Chrome for Testing (10/10 PASS)
-    ├── host-e2e.py                    # Suite de validación del host nativo (11/11 PASS)
+    ├── unit/                          # Tests unitarios de la puerta rápida (`npm test`)
+    ├── run-verification.js            # Runner automatizado con Chrome for Testing
+    ├── run-panel-audit.js             # Auditoría del panel en navegador real
+    ├── host-e2e.py                    # Suite de validación del host nativo
     ├── fixtures-server.js             # Servidor local de casos de prueba deterministas
     └── chrome-version.txt             # Build de Chrome for Testing pinneado para los harnesses
 ```
@@ -111,7 +153,17 @@ operant/
 
 ## Instalación y Puesta en Marcha
 
-### 1. Cargar la Extensión en el Navegador
+### Descarga directa (sin compilar)
+
+Desde [**Releases**](https://github.com/planobinario/operant/releases/latest):
+
+1. Descarga el zip de tu navegador (`operant-<versión>-chromium.zip` o `operant-<versión>-firefox.zip`) y, en Windows, también `operant-host.exe`.
+2. Verifica el SHA-256 de lo descargado con el checksum incluido en la release (`operant-host.exe.sha256` / `SHA256SUMS`).
+3. Descomprime el zip, carga la carpeta descomprimida como extensión (pasos siguientes) y ejecuta `operant-host.exe` con doble clic para registrar el host nativo.
+
+### Desde el código
+
+#### 1. Cargar la Extensión en el Navegador
 1. Clona el repositorio:
    ```bash
    git clone https://github.com/planobinario/operant.git
@@ -126,7 +178,7 @@ operant/
 4. Activa el **Modo de desarrollador** (esquina superior derecha).
 5. Pulsa **Cargar descomprimida** y selecciona la carpeta **`src/`** del repositorio.
 
-### 2. Activar el Operant Companion (Host Nativo)
+#### 2. Activar el Operant Companion (Host Nativo)
 * **En Windows (Recomendado)**:
   1. Descarga `operant-host.exe` desde la sección **Releases** del repositorio
      (GitHub → *Releases* → el tag que estés usando). Verifica el SHA-256 con
@@ -153,19 +205,24 @@ operant/
 |---|---|
 | `npm run dev` | Lanza una instancia aislada de Chromium con la extensión cargada y recarga automática. |
 | `npm run dev:firefox` | Compila el manifiesto compatible y lanza Firefox con la extensión. |
-| `npm run build` | Empaqueta la extensión para producción en `web-ext-artifacts/chromium/` (`build:firefox` en `web-ext-artifacts/firefox/`). |
+| `npm run build` | Empaqueta la extensión para producción en `web-ext-artifacts/chromium/`. |
+| `npm run build:firefox` | Genera `dist-firefox/` (manifiesto Gecko) y empaqueta en `web-ext-artifacts/firefox/`. |
 | `npm run test:verify` | Ejecuta la batería de pruebas locales deterministas (10 suites en Chrome for Testing). |
 | `npm run test:verify:public` | Ejecuta las pruebas locales más 5 validaciones sobre sitios web públicos reales. |
-| `npm test` | Puerta rápida y **hermética**: sintaxis, 210 tests unitarios, coherencia del manifest, escaneo de secretos, coherencia del extension ID y de la versión. No necesita ningún build previo. |
+| `npm test` | Puerta rápida y **hermética**: sintaxis, 301 tests unitarios, coherencia del manifest, escaneo de secretos, coherencia del extension ID y de la versión, y verificación del vendor. No necesita ningún build previo. |
+| `npm run test:audit` | Auditoría integral del panel en Chrome for Testing (panel, descargas, carpeta destino, grabación, DASH). |
 | `npm run host:build` | Compila el host nativo en Rust con optimizaciones de release y copia el ejecutable a `native-host/`. |
 | `npm run test:contract` | Verifica el contrato con el host contra el **binario real**, no contra una reimplementación en JS. |
 | `npm run test:firefox` | Ejecuta la build de Firefox en un **Gecko real** y comprueba que instala el add-on sin errores de JS. |
 | `npm run check:manifest` | Comprueba que los permisos declarados se usan, que `minimum_chrome_version` no miente y que el paquete de Firefox no declara APIs de Chromium. |
 | `npm run check:secrets` | Escanea el índice por material de claves privadas y binarios compilados. |
 | `npm run check:vendor` | Verifica el SHA-256 de `src/vendor/` contra `vendor.lock.json` y que las licencias (`THIRD_PARTY.md`) están presentes. |
+| `npm run lint` | Gate de sintaxis (acorn) sobre todo el JS del repo; es el primer paso de `npm test`. |
 | `npm run lint:js` | ESLint de correctitud (`no-undef`, `no-dupe-keys`, …) sobre `src scripts tests`; ver `eslint.config.js`. |
+| `npm run lint:web-ext` | Lint de la build de Firefox contra el baseline congelado por (fichero, código): 0 errores y ningún aviso nuevo. Requiere `dist-firefox/` (lo genera). |
 | `npm run key:verify` | Comprueba que el extension ID coincide en el manifest, en `key_info.json` y en el instalador del host. |
 | `npm run host:test` | Ejecuta la suite de verificación de protocolo, herramientas y ffmpeg del host nativo. |
+| `npm run host:lint` | `cargo fmt --check` + `clippy` con `-D warnings` sobre el host Rust. |
 
 ---
 
@@ -210,10 +267,14 @@ material de revisión para las tiendas.
 | `host_permissions: <all_urls>` | Inyección del content script y análisis universal sin listas blancas restrictivas. |
 | `cookies` (**opcional**) | Reenviar tus cookies al descargar cuando el sitio exige sesión. **Solo si lo aceptas**, y se puede retirar sin dejar de usar la extensión. |
 
-### `activeTab` se eliminó
+### `activeTab`, solo como opcional emparejado con `tabCapture`
 
-La 0.4.1 declaraba `activeTab` sin usarlo en ninguna parte del código. Se
-quitó en 0.5.0 y ahora la CI falla si vuelve a aparecer.
+La 0.4.1 declaraba `activeTab` en solitario y sin usarlo. En 0.5.0 volvió
+**solo** dentro de `optional_permissions`, emparejado con `tabCapture`: la
+extensión lo pide únicamente al iniciar la grabación de pantalla, para la
+pestaña activa y hasta que esa pestaña navega. Declararlo como permiso
+obligatorio o sin ese emparejamiento hace fallar `check:manifest` y los
+tests de privacidad.
 
 ### Compatibilidad
 
@@ -244,3 +305,16 @@ documentar, la CI se pone roja.
 ## Licencia
 
 Distribuido bajo licencia **GPL-3.0-or-later**. Consulta el archivo `LICENSE` para más detalles.
+
+---
+
+## Enlaces
+
+- **Web oficial:** <https://operant.planobinario.com>
+- **Descargas y releases:** <https://github.com/planobinario/operant/releases/latest>
+- **Registro de cambios:** [CHANGELOG.md](CHANGELOG.md)
+- **Privacidad:** [PRIVACY.md](PRIVACY.md) · **Seguridad:** [SECURITY.md](SECURITY.md) · **Contribuir:** [CONTRIBUTING.md](CONTRIBUTING.md)
+
+<p align="center">
+  <a href="#operant--browser-agent--media-engine">↑ Volver arriba</a>
+</p>

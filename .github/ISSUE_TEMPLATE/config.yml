@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Informes privados de seguridad
+    url: https://github.com/planobinario/operant/security/policy
+    about: Las vulnerabilidades se reportan en privado, nunca en un issue público (ver SECURITY.md).
+  - name: Web oficial y documentación
+    url: https://operant.planobinario.com
+    about: Guías de instalación, uso y solución de problemas.

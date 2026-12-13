@@ -1,0 +1,74 @@
+name: Informe de error
+description: Algo no funciona como debería en la extensión o en el host nativo
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por reportarlo. Si el fallo puede tener impacto de seguridad
+        (fuga de datos, ejecución de comandos, lectura de perfiles), **no
+        abras un issue público**: usa *Report a vulnerability* en la pestaña
+        Security (ver SECURITY.md).
+
+        No pegues cookies, credenciales, URLs privadas con tokens ni rutas
+        personales con tu nombre de usuario: redúcelas a un ejemplo mínimo
+        o sustitúyelas por `C:\Users\<usuario>\...` / `/home/<usuario>/...`.
+  - type: dropdown
+    id: componente
+    attributes:
+      label: Componente
+      options:
+        - Extensión — Chromium (Chrome/Edge/Brave/Opera)
+        - Extensión — Firefox
+        - Host nativo Rust (operant-host.exe)
+        - Host Python de referencia (Linux/macOS)
+        - Descarga HLS/DASH en el navegador
+        - Build / packaging / CI
+        - Otro
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión de Operant
+      placeholder: "0.5.0 (o el commit/tag si es desde código)"
+    validations:
+      required: true
+  - type: input
+    id: entorno
+    attributes:
+      label: Entorno
+      description: Navegador y versión, sistema operativo, y si el host nativo está instalado.
+      placeholder: "Chrome 131 en Windows 11; host instalado desde Releases"
+    validations:
+      required: true
+  - type: textarea
+    id: pasos
+    attributes:
+      label: Pasos para reproducirlo
+      description: Pasos concretos y numerados. Si aplica, la URL pública donde ocurre.
+      placeholder: |
+        1. …
+        2. …
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: Comportamiento esperado
+    validations:
+      required: true
+  - type: textarea
+    id: obtenido
+    attributes:
+      label: Comportamiento obtenido
+      description: Incluye el mensaje de error literal si lo hay.
+    validations:
+      required: true
+  - type: textarea
+    id: contexto
+    attributes:
+      label: Contexto adicional
+      description: ¿Ocurre siempre o solo con ciertos sitios/formatos? ¿Con la versión anterior funcionaba? Registros relevantes (sin datos personales).
