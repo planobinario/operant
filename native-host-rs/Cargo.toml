@@ -19,7 +19,7 @@ tempfile = "3"
 base64 = "0.22"
 regex = "1.10"
 fastrand = "2.0"
-sha2 = "0.10"
+sha2 = "0.11"
 
 # tar.xz solo se usa en Linux (build BtbN de ffmpeg); acotarlo por plataforma
 # evita el build C de lzma-sys en Windows/macOS.
