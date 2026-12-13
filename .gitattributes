@@ -1,1 +1,6 @@
 * text=auto
+# Vendor fijado por SHA-256 en vendor.lock.json: los bytes deben ser
+# idénticos en todos los SO (con text=auto, Windows convertía a CRLF al
+# hacer checkout y check:vendor fallaba solo en el runner de Windows).
+src/vendor/*.js text eol=lf
+src/vendor/*.txt text eol=lf
